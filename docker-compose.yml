@@ -104,6 +104,11 @@ services:
       dockerfile: waiting-room/Dockerfile
     environment:
       SERVER_PORT: 8081
+      SPRING_DATA_REDIS_HOST: redis
+      # Lab-only default; set WR_SECRET in .env for anything else. sale-api will share it (M3).
+      WR_SECRET: ${WR_SECRET:-lab-only-secret-change-me-0123456789abcdef}
+      ADMIT_PER_SEC: ${ADMIT_PER_SEC:-300}
+      ACCESS_TTL_S: ${ACCESS_TTL_S:-300}
     depends_on:
       redis:
         condition: service_healthy

@@ -92,7 +92,7 @@ Users are identified by an `X-User-Id` header in the lab, read only by `POST /qu
 
 | Service | Endpoint | Behavior |
 | --- | --- | --- |
-| waiting-room | `POST /queue/join` | Idempotent per user. Returns `{token, position}`. Position from Redis `INCR`, kept in a hash so a refresh keeps the same position. |
+| waiting-room | `POST /queue/join` | Idempotent per user. Returns `{token, position}`. `X-User-Id` must be 1 to 64 letters, digits, `-` or `_`; anything else gets 400 `invalid_user_id`. Position from Redis `INCR`, kept in a hash so a refresh keeps the same position. |
 | waiting-room | `GET /queue/status` (Bearer queue token) | If `position <= admitted`: returns `admitted` plus a 5 minute access token. Else `waiting`, with `ahead` and an ETA. The admitted cursor is cached 200 ms per instance. |
 | waiting-room | `GET /internal/verify` | Used by Nginx `auth_request`. 200 if the Bearer access token is valid, else 401. |
 | waiting-room | admitter (scheduled) | Every 250 ms each instance tries `SET wr:tick NX PX 900`. The winner advances `wr:admitted` by `ADMIT_PER_SEC`, capped at the last joined position. |

@@ -10,4 +10,12 @@
   </parent>
   <artifactId>common</artifactId>
   <description>Values every service must agree on: token signing, event records, Redis key and topic names.</description>
+
+  <dependencies>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-test</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
 </project>

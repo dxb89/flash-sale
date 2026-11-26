@@ -7,6 +7,11 @@ The domain words. Use them as written in code, tests and docs.
 - **Stock gate**: the reserve Lua script, the one place that decides whether a user gets a unit.
 - **Queue position**: a user's place in the waiting room, from `INCR wr:seq`; a rejoin keeps it.
 - **Admitted cursor** (`wr:admitted`): the highest queue position allowed to reserve. Only moves forward.
+- **Admitter**: the scheduled job on every waiting-room instance that tries an admission step every 250 ms.
+- **Admission step**: one advance of the admitted cursor, by at most `ADMIT_PER_SEC` and capped at `wr:seq`, taken by
+  the instance holding the tick.
+- **Tick** (`wr:tick`): the 900 ms lock (`SET NX PX`); whoever sets it takes the next admission step, so only one
+  instance steps at a time.
 - **Admitted user**: one whose queue position is at or below the admitted cursor; holds an access token.
 - **Queue token / access token**: signed tokens (`typ` `queue` or `access`); the access token lets an admitted user
   reserve and pay.

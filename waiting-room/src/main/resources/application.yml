@@ -7,3 +7,8 @@ spring:
 
 server:
   port: ${SERVER_PORT:8081}
+
+waiting-room:
+  secret: ${WR_SECRET:}
+  admit-per-sec: ${ADMIT_PER_SEC:300}
+  access-ttl: ${ACCESS_TTL_S:300}s

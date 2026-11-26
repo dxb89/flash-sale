@@ -142,6 +142,9 @@ the trade-off and your recommendation.** Record the answer under "Rulings".
   payment provider, no Redis stock sharding until the load test shows Redis is the bottleneck).
 - 2026-11-26: Dockerfiles, poms, `application.yml` and health tests stay one per service (each deployable builds
   and changes on its own; sharing them needs parameters). Deliberate duplication, not a finding.
+- 2026-11-26: the queue token lifetime is a fixed 24 h (`QueueService.QUEUE_TOKEN_TTL`), not an env var: no lab run
+  tunes it, and it outlives the longest wait at the design target (10M users at 300 admitted/s, about 9.3 h).
+  Invariant 8 covers the numbers the lab tunes.
 
 ## Security
 
