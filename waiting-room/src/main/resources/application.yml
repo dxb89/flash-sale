@@ -1,0 +1,9 @@
+spring:
+  application:
+    name: waiting-room
+  threads:
+    virtual:
+      enabled: true
+
+server:
+  port: ${SERVER_PORT:8081}

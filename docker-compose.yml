@@ -1,0 +1,142 @@
+# The whole lab stack. Only the gateway (from M6) publishes a host port; everything else is reached on the
+# compose network, so `docker compose up --scale sale-api=3` works.
+
+x-java-service: &java-service
+  restart: unless-stopped
+  deploy:
+    resources:
+      limits:
+        memory: 512M
+  healthcheck:
+    # $$ defers expansion to the container's shell, where SERVER_PORT is set per service.
+    test: ["CMD-SHELL", "curl -fsS http://localhost:$$SERVER_PORT/actuator/health"]
+    interval: 5s
+    timeout: 3s
+    retries: 12
+    start_period: 20s
+
+services:
+  redis:
+    image: redis:7.4.12
+    # appendfsync always: a restart must not lose a reserve (SPEC.md, Data model).
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always"]
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  postgres:
+    image: postgres:16.16
+    environment:
+      POSTGRES_DB: flashsale
+      POSTGRES_USER: flashsale
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-flashsale-lab}
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U flashsale -d flashsale"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  kafka:
+    image: apache/kafka:3.9.2
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: -Xms512m -Xmx512m
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      # Each check starts a JVM: probe every 2 s while starting, then every 30 s, so it doesn't skew load tests.
+      # Its own small heap: it would inherit the broker's KAFKA_HEAP_OPTS and could push the container past 1G.
+      test: ["CMD-SHELL", "KAFKA_HEAP_OPTS=-Xmx64m /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+      start_interval: 2s
+
+  # One-shot: creates the topics (auto-create is off), then exits 0. Safe to rerun.
+  kafka-init:
+    image: apache/kafka:3.9.2
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -e
+        for t in flash-sale.orders flash-sale.orders.dlq; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists \
+            --topic "$$t" --partitions 12 --replication-factor 1
+        done
+
+  waiting-room:
+    <<: *java-service
+    build:
+      context: .
+      dockerfile: waiting-room/Dockerfile
+    environment:
+      SERVER_PORT: 8081
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  sale-api:
+    <<: *java-service
+    build:
+      context: .
+      dockerfile: sale-api/Dockerfile
+    environment:
+      SERVER_PORT: 8082
+    depends_on:
+      redis:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+
+  order-service:
+    <<: *java-service
+    build:
+      context: .
+      dockerfile: order-service/Dockerfile
+    environment:
+      SERVER_PORT: 8083
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+
+volumes:
+  redis-data:
+  postgres-data:
+  kafka-data:

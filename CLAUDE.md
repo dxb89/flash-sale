@@ -1,7 +1,7 @@
 # CLAUDE.md — Flash Sale
 
 A flash sale system that sells a fixed stock (design target: 10K units to 10M users; lab default: 100 units to
-~10,000 virtual users) with no oversell and strict first-come, first-served order. Java 21 and Spring Boot 3
+~10,000 virtual users) with no oversell and strict first-come, first-served order. Java 21 and Spring Boot 4.2
 (virtual threads on) in a Maven multi-module build: `waiting-room`, `sale-api`, `order-service`, plus `common`.
 Redis decides who wins (Lua scripts), Kafka carries the result, Postgres 16 (Flyway) records it; Nginx is the only
 exposed edge. Runs as a home lab on Docker Compose that imitates production.
@@ -140,6 +140,8 @@ the trade-off and your recommendation.** Record the answer under "Rulings".
   the Redis list `sale:retry`; the reconciler repairs any remaining gap.
 - 2026-11-26: the defaults in `SPEC.md`, Open decisions hold (10 min hold, 300 admitted/s, one unit per user, mock
   payment provider, no Redis stock sharding until the load test shows Redis is the bottleneck).
+- 2026-11-26: Dockerfiles, poms, `application.yml` and health tests stay one per service (each deployable builds
+  and changes on its own; sharing them needs parameters). Deliberate duplication, not a finding.
 
 ## Security
 

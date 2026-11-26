@@ -61,7 +61,7 @@ One language (Java 21) and one build (Maven multi-module) across all services, s
 | Concern | Choice | Notes |
 | --- | --- | --- |
 | Language and runtime | Java 21 | Virtual threads on for all HTTP servers |
-| Framework | Spring Boot 3.x (web, actuator) | Use `spring.threads.virtual.enabled=true` |
+| Framework | Spring Boot 4.2 (webmvc, actuator) | Use `spring.threads.virtual.enabled=true` |
 | Build | Maven, multi-module | Parent pom pins versions |
 | Redis client | Spring Data Redis with Lettuce | Lua scripts via `DefaultRedisScript` |
 | Messaging | Spring Kafka | Broker: Apache Kafka 3.x in KRaft mode (single node) in Compose |
@@ -231,7 +231,7 @@ Eight milestones, each ending in a check you can run. Paste the prompt, let Clau
 ### M1. Skeleton and infrastructure
 
 ```text
-Read SPEC.md. Create the Maven multi-module project (common, waiting-room, sale-api, order-service) on Java 21 and Spring Boot 3, with virtual threads enabled. Add docker-compose.yml with redis, postgres and kafka (KRaft, single node) (healthchecks, volumes), a Dockerfile per service, and an init step that creates the Kafka topics. Each service exposes /actuator/health. Do not implement business logic yet.
+Read SPEC.md. Create the Maven multi-module project (common, waiting-room, sale-api, order-service) on Java 21 and Spring Boot 4.2, with virtual threads enabled. Add docker-compose.yml with redis, postgres and kafka (KRaft, single node) (healthchecks, volumes), a Dockerfile per service, and an init step that creates the Kafka topics. Each service exposes /actuator/health. Do not implement business logic yet.
 ```
 
 Check: `docker compose up --build` brings every container to healthy.
