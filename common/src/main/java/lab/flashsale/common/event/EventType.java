@@ -4,7 +4,9 @@ import java.util.Optional;
 
 /** What happened, as written on the wire. */
 public enum EventType {
-  RESERVATION_CREATED("reservation.created");
+  RESERVATION_CREATED("reservation.created"),
+  ORDER_PAID("order.paid"),
+  RESERVATION_RELEASED("reservation.released");
 
   private final String wireName;
 

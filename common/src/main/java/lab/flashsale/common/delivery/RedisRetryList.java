@@ -1,10 +1,9 @@
-package lab.flashsale.saleapi.adapter;
+package lab.flashsale.common.delivery;
 
 import java.util.Optional;
 import lab.flashsale.common.RedisKeys;
 import lab.flashsale.common.event.EventCodec;
 import lab.flashsale.common.event.SaleEvent;
-import lab.flashsale.saleapi.port.RetryList;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
 /** The Redis list sale:retry: pushed on the left, popped on the right, so the oldest goes first. */

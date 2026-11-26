@@ -4,6 +4,34 @@ spring:
   threads:
     virtual:
       enabled: true
+  data:
+    redis:
+      # Every outbound call has a timeout (docs/SECURITY.md, class 3); Lettuce's own default is 60 s.
+      timeout: 1s
+      connect-timeout: 1s
+  kafka:
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+        # A payment must not wait on a down broker: give up on metadata after 1 s and fall back to sale:retry.
+        max.block.ms: 1000
 
 server:
   port: ${SERVER_PORT:8083}
+
+order:
+  # The waiting room's secret: order-service verifies the access token sale-api forwards.
+  secret: ${WR_SECRET:}
+  # What the provider charges; the same SALE_PRICE sale-api shows.
+  price: ${SALE_PRICE:99.00}
+  # How long a declined payment is remembered for a repeat pay: as long as a hold lasts.
+  hold-ttl: ${HOLD_TTL_S:600}s
+  payment:
+    delay: ${PAYMENT_DELAY_MS:200}ms
+    failure-rate: ${PAYMENT_FAILURE_RATE:0.05}
+    pending-rate: ${PAYMENT_PENDING_RATE:0.05}
+    webhook-delay: ${PAYMENT_WEBHOOK_DELAY_MS:1000}ms
+    webhook-secret: ${PAYMENT_WEBHOOK_SECRET:}

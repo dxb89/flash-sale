@@ -25,7 +25,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT,
-    properties = "sale.secret=" + SaleHttpTest.SECRET)
+    properties = {"sale.secret=" + SaleHttpTest.SECRET, "sale.order-service-url=http://localhost:1"})
 @Import(StackContainers.class)
 class SaleHttpTest {
 
@@ -85,6 +85,16 @@ class SaleHttpTest {
     assertThat(send("POST", "/sale/reserve", accessToken("carol"), null, null))
         .satisfies(r -> assertThat(r.statusCode()).isEqualTo(400))
         .satisfies(r -> assertThat(r.body()).isEqualTo("{\"error\":\"invalid_idempotency_key\"}"));
+  }
+
+  @Test
+  void payRefusesAMissingTokenAndAnswers503WhenOrderServiceIsDown() throws Exception {
+    HttpResponse<String> noToken = send("POST", "/sale/pay", null, null, null);
+    HttpResponse<String> down = send("POST", "/sale/pay", accessToken("erin"), null, null);
+
+    assertThat(noToken.statusCode()).isEqualTo(401);
+    assertThat(down.statusCode()).isEqualTo(503);
+    assertThat(down.body()).isEqualTo("{\"error\":\"payment_unavailable\"}");
   }
 
   @Test

@@ -4,6 +4,11 @@ spring:
   threads:
     virtual:
       enabled: true
+  data:
+    redis:
+      # Every outbound call has a timeout (docs/SECURITY.md, class 3); Lettuce's own default is 60 s.
+      timeout: 1s
+      connect-timeout: 1s
 
 server:
   port: ${SERVER_PORT:8081}

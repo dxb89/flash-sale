@@ -2,9 +2,12 @@ package lab.flashsale.saleapi.entry;
 
 import lab.flashsale.saleapi.entry.SaleController.ErrorResponse;
 import lab.flashsale.saleapi.service.AlreadyReservedException;
+import lab.flashsale.saleapi.service.HoldExpiredException;
 import lab.flashsale.saleapi.service.InvalidIdempotencyKeyException;
 import lab.flashsale.saleapi.service.InvalidTokenException;
 import lab.flashsale.saleapi.service.NotStartedException;
+import lab.flashsale.saleapi.service.PaymentFailedException;
+import lab.flashsale.saleapi.service.PaymentUnavailableException;
 import lab.flashsale.saleapi.service.SoldOutException;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -37,6 +40,24 @@ public class ApiErrors {
   @ResponseStatus(HttpStatus.CONFLICT)
   public ErrorResponse soldOut() {
     return ErrorResponse.of(SoldOutException.CODE);
+  }
+
+  @ExceptionHandler(HoldExpiredException.class)
+  @ResponseStatus(HttpStatus.GONE)
+  public ErrorResponse expired() {
+    return ErrorResponse.of(HoldExpiredException.CODE);
+  }
+
+  @ExceptionHandler(PaymentFailedException.class)
+  @ResponseStatus(HttpStatus.PAYMENT_REQUIRED)
+  public ErrorResponse paymentFailed() {
+    return ErrorResponse.of(PaymentFailedException.CODE);
+  }
+
+  @ExceptionHandler(PaymentUnavailableException.class)
+  @ResponseStatus(HttpStatus.SERVICE_UNAVAILABLE)
+  public ErrorResponse paymentUnavailable() {
+    return ErrorResponse.of(PaymentUnavailableException.CODE);
   }
 
   @ExceptionHandler(AlreadyReservedException.class)

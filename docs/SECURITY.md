@@ -6,9 +6,12 @@ The classes every commit is checked against, the scans, and how to run a full au
 ## Classes
 
 1. **Authentication:** HMAC-SHA256 only, compared in constant time; `typ`, `sub` and `exp` required and checked; a queue
-   token never works as an access token. `WR_SECRET` has no default outside the lab profile.
+   token never works as an access token. `WR_SECRET` has no default outside the lab profile. Payment webhooks carry
+   an HMAC-SHA256 signature of the body (`PAYMENT_WEBHOOK_SECRET`, no default outside the lab), checked in constant
+   time before anything is read.
 2. **Access control:** reserve and pay need a valid access token at Nginx and in the service; the userId comes from
-   the token's `sub` (`CLAUDE.md`, Invariant 5). `/internal/*` and `/webhooks/*` are not routed by the gateway.
+   the token's `sub` (`CLAUDE.md`, Invariant 5); sale-api forwards the token to order-service, which verifies it
+   again. `/internal/*` and `/webhooks/*` are not routed by the gateway.
 3. **Resource exhaustion:** `limit_req` at the edge, request size limits, timeouts on every outbound call (Redis,
    Kafka, Postgres, payment), bounded retries, bounded `sale:retry` processing.
 4. **SQL injection:** every value a bound parameter; static SQL written out whole as one literal statement.
@@ -21,8 +24,8 @@ The classes every commit is checked against, the scans, and how to run a full au
 8. **Supply chain:** images pinned by version (`redis:7.x.y`, `postgres:16.x`, `nginx:1.27.x`, `apache/kafka:3.x.y`,
    `eclipse-temurin:21.x`), the Maven wrapper by checksum, plugin and scanner versions pinned in the parent pom or
    named with their version on the command line.
-9. **Cryptography:** reservation ids, event ids and token nonces from `SecureRandom` (`UUID.randomUUID()`); the HMAC
-   key at least 256 bits.
+9. **Cryptography:** reservation ids, event ids and token nonces from `SecureRandom` (`UUID.randomUUID()`); the token
+   and webhook HMAC keys at least 256 bits.
 10. **Logging and alerting:** bursts of 401/429 and any DLQ message are alerted on; a trace id travels across services
     and in Kafka headers.
 

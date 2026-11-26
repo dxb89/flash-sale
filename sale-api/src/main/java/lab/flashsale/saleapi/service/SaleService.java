@@ -7,6 +7,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
+import lab.flashsale.common.delivery.EventDelivery;
 import lab.flashsale.common.event.EventPayload;
 import lab.flashsale.common.event.SaleEvent;
 import lab.flashsale.common.token.Token;

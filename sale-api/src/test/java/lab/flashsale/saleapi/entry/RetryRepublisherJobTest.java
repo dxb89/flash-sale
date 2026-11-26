@@ -4,9 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Instant;
-import lab.flashsale.saleapi.adapter.KafkaEventSink;
-import lab.flashsale.saleapi.adapter.RedisRetryList;
-import lab.flashsale.saleapi.service.EventDelivery;
+import lab.flashsale.common.delivery.KafkaEventSink;
+import lab.flashsale.common.delivery.RedisRetryList;
+import lab.flashsale.common.delivery.EventDelivery;
 import lab.flashsale.saleapi.support.MutableClock;
 import lab.flashsale.saleapi.support.TestKafka;
 import lab.flashsale.saleapi.support.TestRedis;

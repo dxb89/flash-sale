@@ -1,4 +1,4 @@
-package lab.flashsale.saleapi.service;
+package lab.flashsale.common.delivery;
 
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -7,8 +7,6 @@ import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import lab.flashsale.common.event.InvalidEventException;
 import lab.flashsale.common.event.SaleEvent;
-import lab.flashsale.saleapi.port.EventSink;
-import lab.flashsale.saleapi.port.RetryList;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -19,13 +17,13 @@ import org.slf4j.LoggerFactory;
 public final class EventDelivery {
 
   /** Events that went to sale:retry because their publish failed or was not confirmed in time. */
-  public static final String RETRIED = "sale_api.events.retried";
+  public static final String RETRIED = "events.retried";
   /** Undecodable entries dropped from sale:retry. */
-  public static final String DROPPED = "sale_api.events.dropped";
+  public static final String DROPPED = "events.dropped";
   /** Startups whose Kafka producer warm-up failed (Kafka down): the first sends pay for it instead. */
-  public static final String WARMUP_FAILED = "sale_api.events.warmup_failed";
+  public static final String WARMUP_FAILED = "events.warmup_failed";
   /** Events lost: their publish failed and sale:retry was unavailable too. */
-  public static final String LOST = "sale_api.events.lost";
+  public static final String LOST = "events.lost";
   /**
    * How long a reserve waits for the broker's ack (a few ms when healthy). An event not confirmed by then also goes to
    * sale:retry; if the original send still arrives, consumers drop the second copy by its eventId. Inside N5's 300 ms.

@@ -4,6 +4,10 @@
 # One token key for the services that sign (waiting-room) and verify (sale-api) tokens.
 # Lab-only default; set WR_SECRET in .env for anything else.
 x-wr-secret: &wr-secret ${WR_SECRET:-lab-only-secret-change-me-0123456789abcdef}
+# What sale-api shows and order-service charges.
+x-sale-price: &sale-price ${SALE_PRICE:-99.00}
+# How long a hold lasts (sale-api), and a declined payment is remembered (order-service).
+x-hold-ttl: &hold-ttl ${HOLD_TTL_S:-600}
 
 x-java-service: &java-service
   restart: unless-stopped
@@ -127,10 +131,11 @@ services:
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       WR_SECRET: *wr-secret
       SALE_STOCK: ${SALE_STOCK:-100}
-      HOLD_TTL_S: ${HOLD_TTL_S:-600}
+      HOLD_TTL_S: *hold-ttl
       SALE_START_AT: ${SALE_START_AT:-1970-01-01T00:00:00Z}
       SALE_ITEM: ${SALE_ITEM:-Lab Edition Sneaker}
-      SALE_PRICE: ${SALE_PRICE:-99.00}
+      SALE_PRICE: *sale-price
+      ORDER_SERVICE_URL: ${ORDER_SERVICE_URL:-http://order-service:8083}
     depends_on:
       redis:
         condition: service_healthy
@@ -144,6 +149,17 @@ services:
       dockerfile: order-service/Dockerfile
     environment:
       SERVER_PORT: 8083
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      WR_SECRET: *wr-secret
+      SALE_PRICE: *sale-price
+      HOLD_TTL_S: *hold-ttl
+      PAYMENT_DELAY_MS: ${PAYMENT_DELAY_MS:-200}
+      PAYMENT_FAILURE_RATE: ${PAYMENT_FAILURE_RATE:-0.05}
+      PAYMENT_PENDING_RATE: ${PAYMENT_PENDING_RATE:-0.05}
+      PAYMENT_WEBHOOK_DELAY_MS: ${PAYMENT_WEBHOOK_DELAY_MS:-1000}
+      # Lab-only default; set PAYMENT_WEBHOOK_SECRET in .env for anything else.
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-lab-only-webhook-secret-0123456789abcdef}
     depends_on:
       postgres:
         condition: service_healthy

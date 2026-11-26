@@ -28,3 +28,5 @@ sale:
   start-at: ${SALE_START_AT:1970-01-01T00:00:00Z}
   item: ${SALE_ITEM:Lab Edition Sneaker}
   price: ${SALE_PRICE:99.00}
+  # Where POST /sale/pay forwards to.
+  order-service-url: ${ORDER_SERVICE_URL:http://order-service:8083}

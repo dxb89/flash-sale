@@ -1,10 +1,9 @@
-package lab.flashsale.saleapi.adapter;
+package lab.flashsale.common.delivery;
 
 import java.util.concurrent.CompletableFuture;
 import lab.flashsale.common.Topics;
 import lab.flashsale.common.event.EventCodec;
 import lab.flashsale.common.event.SaleEvent;
-import lab.flashsale.saleapi.port.EventSink;
 import org.springframework.kafka.core.KafkaTemplate;
 
 /** Sends events to the orders topic, keyed by userId so one user's events stay in order. */

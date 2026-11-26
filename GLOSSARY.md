@@ -26,7 +26,12 @@ The domain words. Use them as written in code, tests and docs.
 - **Active holds**: the members of `sale:holds`: holds that are neither paid nor released yet, including one whose key
   has expired but which the sweeper hasn't released.
 - **Release**: returning a held unit to stock, at most once per hold (expiry or payment failure).
-- **Paid** (order): a hold whose payment succeeded; the unit is sold.
+- **Paid** (order): a hold whose payment succeeded; the unit is sold. Its order id is derived from the reservation
+  id, so every retry and webhook names the same order.
+- **Pending payment**: a charge the provider has not decided yet; the hold stays until the webhook settles it.
+- **Webhook**: the provider's signed call (`POST /webhooks/payment`) with the final result of a pending payment.
+- **Late payment**: a payment that succeeds after its hold ended; it is refunded through the provider and the user
+  gets no unit.
 - **Stock invariant**: `stock + active holds + paid = SALE_STOCK`.
 - **Sweeper**: the order-service job that releases expired holds.
 - **Reconciler**: the order-service job that compares Redis with Postgres, repairs gaps and checks the stock invariant.

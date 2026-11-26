@@ -48,6 +48,7 @@ Reserve takes the user from the access token's `sub`; an `X-User-Id` header is i
 | --- | --- |
 | `GET /sale` | `{item, price, currency, status, stock}`: `status` is `upcoming`, `live` or `sold_out`, `stock` is approximate; `Cache-Control: public, max-age=1` |
 | `POST /sale/reserve` with `Authorization: Bearer <accessToken>` and `Idempotency-Key` | 201 `{reservationId, expiresAt}`; the same key again gets the same 201. 409 `{"error":"already_reserved"}` with the existing `reservationId` and `expiresAt` when known; 409 `sold_out`; 409 `not_started` before `SALE_START_AT`; 400 `invalid_idempotency_key` (missing, or not 1 to 64 letters, digits, `-`, `_`); 401 `invalid_token` |
+| `POST /sale/pay` with `Authorization: Bearer <accessToken>` | 200 `{orderId}`; 202 `{"status":"pending"}` while the provider decides (repeat the call to learn the outcome; a repeat after success gets the same `orderId`); 410 `expired` (no active hold); 402 `payment_failed` (the hold is released; a repeat keeps answering 402 for `HOLD_TTL_S`); 503 `payment_unavailable` (order-service did not answer within 5 s; the hold is untouched); 401 `invalid_token` |
 
 Each reserve publishes `reservation.created` to `flash-sale.orders` and waits up to 100 ms for the broker's ack; an
 event that fails or isn't confirmed by then waits in the Redis list `sale:retry`, and each instance republishes from it
@@ -61,6 +62,25 @@ it logs a warning when it keeps one. Redis keeps its data in a volume, so `docke
 has that run's stock. To start a new sale, flush Redis (`docker compose exec redis redis-cli FLUSHALL`) and restart
 `sale-api`, or start from empty volumes with `docker compose down -v`.
 
+## Order service API
+
+Reached only on the Compose network; the gateway (M6) routes neither path.
+
+| Call | Answer |
+| --- | --- |
+| `POST /internal/pay` with the user's `Authorization: Bearer <accessToken>` (sale-api forwards it) | Verifies the token again; charges the user's hold through the payment provider with the reservation id as idempotency key. 200 `{orderId}`, 202 `{"status":"pending"}`, 410 `expired`, 402 `payment_failed`, 401 `invalid_token` |
+| `POST /webhooks/payment` with `X-Payment-Signature: <hex HMAC-SHA256 of the body>` | The provider's result for a pending charge: `{idempotencyKey, userId, reservationId, status, paymentRef}`. 204 once applied (a repeat changes nothing); 401 `invalid_webhook` for a bad signature or body |
+
+A success marks the hold paid (`sale:paid:{userId}` holds the order id) and publishes `order.paid`. A failure returns the
+unit and publishes `reservation.released` (`payment_failed`). A success that arrives after the hold ended is refunded
+through the provider and publishes `reservation.released` (`refunded`); the user gets no unit. Every second, each
+replica's sweeper releases expired holds (`reservation.released`, `expired`); the release script lets one replica win
+each hold.
+
+The lab's payment provider is a mock inside order-service: each charge is decided once per idempotency key and kept in
+Redis (`mockpay:*`), so every replica sees the same charge. A pending charge settles after `PAYMENT_WEBHOOK_DELAY_MS`
+and the mock posts the signed result to the replica's own webhook, up to three times.
+
 ## Configuration
 
 | Variable | Default | Used by |
@@ -71,7 +91,13 @@ has that run's stock. To start a new sale, flush Redis (`docker compose exec red
 | `ADMIT_PER_SEC` | 300 | `waiting-room`: users admitted per admission step (one step a second) |
 | `ACCESS_TTL_S` | 300 | `waiting-room`: access token lifetime, seconds |
 | `SALE_STOCK` | 100 | `sale-api`: units on sale, loaded into `sale:stock` at startup if unset (design target 10,000) |
-| `HOLD_TTL_S` | 600 | `sale-api`: how long a hold lasts, seconds |
+| `HOLD_TTL_S` | 600 | `sale-api`: how long a hold lasts, seconds; `order-service`: how long a declined payment is remembered for a repeat pay |
 | `SALE_START_AT` | `1970-01-01T00:00:00Z` (live at once) | `sale-api`: ISO-8601 instant the sale opens; reserves before it get 409 `not_started` |
 | `SALE_ITEM` | `Lab Edition Sneaker` | `sale-api`: item name shown by `GET /sale` |
-| `SALE_PRICE` | `99.00` | `sale-api`: price shown by `GET /sale`, in EUR |
+| `SALE_PRICE` | `99.00` | `sale-api`: price shown by `GET /sale`, in EUR; `order-service`: what the provider charges |
+| `ORDER_SERVICE_URL` | `http://order-service:8083` | `sale-api`: where `POST /sale/pay` forwards to |
+| `PAYMENT_DELAY_MS` | 200 | `order-service`: how long each mock charge takes |
+| `PAYMENT_FAILURE_RATE` | 0.05 | `order-service`: share of mock charges declined (0 to 1) |
+| `PAYMENT_PENDING_RATE` | 0.05 | `order-service`: share of mock charges answered pending, settled later by webhook |
+| `PAYMENT_WEBHOOK_DELAY_MS` | 1000 | `order-service`: how long a pending mock charge takes to settle |
+| `PAYMENT_WEBHOOK_SECRET` | lab-only value in `docker-compose.yml`; none outside Compose | `order-service`: the key webhooks are signed with, at least 32 bytes; without it the service refuses to start |

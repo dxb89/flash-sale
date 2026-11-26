@@ -28,6 +28,12 @@ public final class EventCodec {
     ObjectNode payload = root.putObject("payload");
     switch (event.payload()) {
       case EventPayload.ReservationCreated created -> payload.put("expiresAt", created.expiresAt().toString());
+      case EventPayload.OrderPaid paid -> {
+        payload.put("orderId", paid.orderId().toString());
+        payload.put("paymentRef", paid.paymentRef());
+        payload.put("paidAt", paid.paidAt().toString());
+      }
+      case EventPayload.ReservationReleased released -> payload.put("reason", released.reason().wireName());
     }
     return JSON.writeValueAsString(root);
   }
@@ -52,6 +58,13 @@ public final class EventCodec {
     }
     EventPayload decoded = switch (type) {
       case RESERVATION_CREATED -> new EventPayload.ReservationCreated(instant(payload, "expiresAt"));
+      case ORDER_PAID -> new EventPayload.OrderPaid(uuid(payload, "orderId"), text(payload, "paymentRef"),
+          instant(payload, "paidAt"));
+      case RESERVATION_RELEASED -> {
+        String reason = text(payload, "reason");
+        yield new EventPayload.ReservationReleased(ReleaseReason.fromWireName(reason)
+            .orElseThrow(() -> new InvalidEventException("unknown release reason: " + reason)));
+      }
     };
     return new SaleEvent(uuid(root, "eventId"), text(root, "userId"), uuid(root, "reservationId"),
         instant(root, "occurredAt"), decoded);

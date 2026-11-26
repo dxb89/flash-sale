@@ -124,9 +124,9 @@ Users are identified by an `X-User-Id` header in the lab, read only by `POST /qu
 | waiting-room | admitter (scheduled) | Every 250 ms each instance tries `SET wr:tick NX PX 900`. The winner advances `wr:admitted` by `ADMIT_PER_SEC`, capped at the last joined position. |
 | sale-api | `GET /sale` | Returns `{item, price, currency, status, stock}`: status `upcoming`, `live` or `sold_out`, stock approximate. Cacheable for 1 s. No auth. |
 | sale-api | `POST /sale/reserve` (access token, `Idempotency-Key` of 1 to 64 letters, digits, `-` or `_` required, else 400 `invalid_idempotency_key`; before `SALE_START_AT`, 409 `not_started`) | Runs the reserve Lua script. Returns 201 `{reservationId, expiresAt}`, 409 `sold_out`, or 409 `already_reserved` with the existing `{reservationId, expiresAt}`. A retry with the same `Idempotency-Key` gets the original 201 response again. Publishes `reservation.created` only for a new reservation. |
-| sale-api | `POST /sale/pay` (access token) | Forwards to order-service. 200 `{orderId}`, 410 `expired`, 402 `payment_failed`. |
-| order-service | `POST /internal/pay` | Checks the hold, calls the payment provider with an idempotency key, marks paid, deletes the hold. Publishes `order.paid`, or releases the hold on failure. |
-| order-service | `POST /webhooks/payment` | Provider result for ambiguous payments. A success that arrives after the hold was released is refunded through the provider (`refund(idempotencyKey)`); the user gets no unit. Lab uses a mock provider inside order-service with configurable delay and failure rate. |
+| sale-api | `POST /sale/pay` (access token) | Checks the token, then forwards it to order-service (`ORDER_SERVICE_URL`, 5 s timeout). 200 `{orderId}`, 202 `{"status":"pending"}` while the provider decides, 410 `expired`, 402 `payment_failed`, 503 `payment_unavailable` when order-service does not answer. Safe to repeat: a repeat learns a pending outcome, a repeat after success gets the same `orderId`, and a repeat after a decline answers 402 `payment_failed` for as long as a hold lasts (`HOLD_TTL_S`), then 410. |
+| order-service | `POST /internal/pay` (the user's access token, forwarded by sale-api and verified again) | Checks the hold, calls the payment provider with the reservation id as idempotency key, marks paid, deletes the hold. Publishes `order.paid`, or releases the hold on failure. |
+| order-service | `POST /webhooks/payment` (signed: `X-Payment-Signature`, HMAC-SHA256 of the body with `PAYMENT_WEBHOOK_SECRET`) | Provider result for ambiguous payments. A success that arrives after the hold was released is refunded through the provider (`refund(idempotencyKey)`); the user gets no unit. Lab uses a mock provider inside order-service with configurable delay and failure rate. |
 | order-service | sweeper (scheduled) | Every second, pops expired holds and runs the release Lua script. Publishes `reservation.released`. |
 
 Rules that must hold:
@@ -150,7 +150,9 @@ Redis keys:
 | `sale:stock` | integer | Units left. Preloaded to 10,000 at startup |
 | `sale:hold:{userId}` | string with TTL | The reservationId. Its existence means the user holds a unit |
 | `sale:holds` | sorted set | reservationId and userId scored by expiry epoch ms, used by the sweeper |
-| `sale:paid:{userId}` | string | Set once paid, so a user cannot reserve again |
+| `sale:paid:{userId}` | string | The order id, set once paid, so a user cannot reserve again and a repeated pay gets the same order |
+| `sale:payfail:{userId}` | string with TTL | The reservation id of the user's last declined payment, kept for `HOLD_TTL_S`, so a repeat pay answers `payment_failed` |
+| `mockpay:charge:{key}`, `mockpay:refund:{key}` | string | Lab only: the mock payment provider's charge and refund per idempotency key, shared by every order-service replica |
 | `sale:idem:{userId}:{idempotencyKey}` | string with TTL | `reservationId:expiresAtMs` of the reserve this key created; lives as long as the hold |
 
 Reserve script (atomic). KEYS: stock, `sale:hold:{userId}`, `sale:holds`, `sale:paid:{userId}`, `sale:idem:{userId}:{idempotencyKey}`. ARGV: reservationId, userId, ttlMs, nowMs.
@@ -181,18 +183,16 @@ Release script (sweeper and payment failure). Returns the unit at most once per 
 
 ```lua
 if redis.call('ZREM', KEYS[3], ARGV[1] .. ':' .. ARGV[2]) == 0 then return 0 end
-local h = redis.call('GET', KEYS[2])
-if (not h) or h == ARGV[1] then
-  redis.call('DEL', KEYS[2])
-  redis.call('INCR', KEYS[1])
-  return 1
-end
-return 0
+if redis.call('GET', KEYS[2]) == ARGV[1] then redis.call('DEL', KEYS[2]) end
+redis.call('INCR', KEYS[1])
+return 1
 ```
 
 The sorted-set removal is the gate: a unit returns to stock only if the member was still in `sale:holds`, so a double release or a race with payment cannot change stock twice. A hold whose key already expired by TTL is covered, because its member is still in the set until the sweeper removes it. Cover this with a test.
 
-Pay confirm script: if the hold matches, delete it, `ZREM` the member, set `sale:paid:{userId}`, and do not touch stock.
+A member still in the set always holds a unit, so once the `ZREM` succeeds the unit goes back; the hold key is deleted only if it is this reservation's. (After a hold key expires by TTL, the user may reserve again before the sweeper runs; that newer hold stays, and the old unit still returns.)
+
+Pay confirm script (KEYS: `sale:hold:{userId}`, `sale:holds`, `sale:paid:{userId}`; ARGV: reservationId, userId, orderId): if `sale:paid:{userId}` already holds this order id, return 2 (a repeat). If the hold matches and its `ZREM` succeeds, delete it, set `sale:paid:{userId}` to the order id, and return 1; otherwise return 0 (the hold ended: refund). It never touches stock, and its `ZREM` is the same gate as the release script's, so a payment and a release of one hold never both win.
 
 Postgres tables (Flyway `V1__init.sql`):
 
@@ -211,7 +211,7 @@ Redis decides who wins. Kafka and Postgres record it reliably, with at-least-onc
 Producing:
 
 - Topic `flash-sale.orders`, 12 partitions, keyed by `userId` so one user's events stay ordered. The DLQ topic is `flash-sale.orders.dlq`.
-- Event types: `reservation.created`, `order.paid`, `reservation.released`.
+- Event types: `reservation.created` (payload `expiresAt`), `order.paid` (`orderId`, `paymentRef`, `paidAt`), `reservation.released` (`reason`: `expired`, `payment_failed` or `refunded`).
 - Every event is a Java record in `common`: `eventId (UUID), type, userId, reservationId, occurredAt, payload`.
 - Producer config: `acks=all`, `enable.idempotence=true`, retries on.
 - Lab simplification: publish right after the Redis call. If publishing fails, write the event to a Redis list `sale:retry` and a background task republishes it. The reconciler (below) repairs any remaining gap.
@@ -245,7 +245,7 @@ One `docker-compose.yml` runs the whole stack. Each Java service has a multi-sta
 
 Conventions:
 
-- All config comes from environment variables with defaults in `application.yml`. Key variables: `WR_SECRET`, `ADMIT_PER_SEC`, `ACCESS_TTL_S`, `HOLD_TTL_S`, `SALE_STOCK`, `SALE_START_AT`, `SALE_ITEM`, `SALE_PRICE`.
+- All config comes from environment variables with defaults in `application.yml`. Key variables: `WR_SECRET`, `ADMIT_PER_SEC`, `ACCESS_TTL_S`, `HOLD_TTL_S`, `SALE_STOCK`, `SALE_START_AT`, `SALE_ITEM`, `SALE_PRICE`, `ORDER_SERVICE_URL`, and the mock provider's `PAYMENT_DELAY_MS`, `PAYMENT_FAILURE_RATE`, `PAYMENT_PENDING_RATE`, `PAYMENT_WEBHOOK_DELAY_MS`, `PAYMENT_WEBHOOK_SECRET`.
 - Every service has a healthcheck (Spring Actuator `/actuator/health`) and `depends_on` uses `condition: service_healthy`.
 - Scaling by `docker compose up --scale sale-api=3` must work, so services must not bind fixed host ports (only the gateway publishes 8080).
 - Set memory limits (for example 512 MB per Java service) so lab behavior stays honest. Set `-XX:MaxRAMPercentage=75`.

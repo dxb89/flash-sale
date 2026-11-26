@@ -3,9 +3,13 @@ package lab.flashsale.saleapi.entry;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Map;
 import java.util.UUID;
+import lab.flashsale.common.PayApi;
 import lab.flashsale.saleapi.domain.Hold;
+import lab.flashsale.saleapi.service.CheckoutService;
 import lab.flashsale.saleapi.service.InvalidTokenException;
+import lab.flashsale.saleapi.service.PayResult;
 import lab.flashsale.saleapi.service.SaleService;
 import lab.flashsale.saleapi.service.SaleView;
 import org.springframework.http.CacheControl;
@@ -25,9 +29,11 @@ public class SaleController {
   private static final CacheControl SALE_CACHE = CacheControl.maxAge(Duration.ofSeconds(1)).cachePublic();
 
   private final SaleService sale;
+  private final CheckoutService checkout;
 
-  public SaleController(SaleService sale) {
+  public SaleController(SaleService sale, CheckoutService checkout) {
     this.sale = sale;
+    this.checkout = checkout;
   }
 
   @GetMapping("/sale")
@@ -44,6 +50,16 @@ public class SaleController {
       @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey) {
     Hold hold = sale.reserve(bearer(auth), idempotencyKey);
     return ResponseEntity.status(HttpStatus.CREATED).body(HoldResponse.of(hold));
+  }
+
+  /** Pays the user's hold; repeat it while it answers 202 pending. */
+  @PostMapping("/sale/pay")
+  public ResponseEntity<Map<String, Object>> pay(
+      @RequestHeader(name = HttpHeaders.AUTHORIZATION, required = false) String auth) {
+    return switch (checkout.pay(bearer(auth))) {
+      case PayResult.Paid(UUID orderId) -> ResponseEntity.ok(Map.of(PayApi.ORDER_ID, orderId));
+      case PayResult.Pending() -> ResponseEntity.status(HttpStatus.ACCEPTED).body(Map.of(PayApi.STATUS, PayApi.PENDING));
+    };
   }
 
   private static String bearer(String header) {

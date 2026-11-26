@@ -1,4 +1,4 @@
-package lab.flashsale.saleapi.port;
+package lab.flashsale.common.delivery;
 
 import java.util.Optional;
 import lab.flashsale.common.event.SaleEvent;

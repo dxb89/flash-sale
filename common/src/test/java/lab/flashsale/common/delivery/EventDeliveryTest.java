@@ -1,4 +1,4 @@
-package lab.flashsale.saleapi.service;
+package lab.flashsale.common.delivery;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -9,10 +9,8 @@ import java.util.UUID;
 import lab.flashsale.common.RedisKeys;
 import lab.flashsale.common.event.EventPayload;
 import lab.flashsale.common.event.SaleEvent;
-import lab.flashsale.saleapi.adapter.KafkaEventSink;
-import lab.flashsale.saleapi.adapter.RedisRetryList;
-import lab.flashsale.saleapi.support.TestKafka;
-import lab.flashsale.saleapi.support.TestRedis;
+import lab.flashsale.common.support.TestKafka;
+import lab.flashsale.common.support.TestRedis;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.kafka.KafkaContainer;

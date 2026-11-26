@@ -3,13 +3,16 @@ package lab.flashsale.saleapi.config;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.List;
 import lab.flashsale.common.redis.LuaScripts;
 import lab.flashsale.common.token.TokenSigner;
-import lab.flashsale.saleapi.adapter.KafkaEventSink;
-import lab.flashsale.saleapi.adapter.RedisRetryList;
+import lab.flashsale.common.delivery.KafkaEventSink;
+import lab.flashsale.common.delivery.RedisRetryList;
+import lab.flashsale.saleapi.adapter.HttpOrderGateway;
 import lab.flashsale.saleapi.adapter.RedisStockGate;
-import lab.flashsale.saleapi.service.EventDelivery;
+import lab.flashsale.saleapi.service.CheckoutService;
+import lab.flashsale.common.delivery.EventDelivery;
 import lab.flashsale.saleapi.service.SaleService;
 import lab.flashsale.saleapi.service.SaleTerms;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -46,6 +49,15 @@ public class SaleConfig {
   @Bean
   EventDelivery eventDelivery(KafkaTemplate<String, String> kafka, StringRedisTemplate redis, MeterRegistry meters) {
     return new EventDelivery(new KafkaEventSink(kafka), new RedisRetryList(redis), meters);
+  }
+
+  /** How long a pay call waits for order-service before answering 503. */
+  static final Duration ORDER_SERVICE_TIMEOUT = Duration.ofSeconds(5);
+
+  @Bean
+  CheckoutService checkoutService(TokenSigner signer, Clock clock, SaleProperties properties, MeterRegistry meters) {
+    return new CheckoutService(new HttpOrderGateway(properties.orderServiceUrl(), ORDER_SERVICE_TIMEOUT), signer,
+        clock, meters);
   }
 
   @Bean

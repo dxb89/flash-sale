@@ -1,0 +1,5 @@
+<configuration>
+  <!-- Kafka clients log their whole config at INFO for every producer and consumer the tests create. -->
+  <include resource="org/springframework/boot/logging/logback/base.xml"/>
+  <logger name="org.apache.kafka" level="WARN"/>
+</configuration>

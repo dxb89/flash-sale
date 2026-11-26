@@ -1,6 +1,7 @@
 package lab.flashsale.saleapi.config;
 
 import java.math.BigDecimal;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -10,7 +11,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 /** Sale API settings, bound from the environment through application.yml. */
 @ConfigurationProperties("sale")
 public record SaleProperties(String secret, int stock, Duration holdTtl, Instant startAt, String item,
-    BigDecimal price) {
+    BigDecimal price, URI orderServiceUrl) {
 
   public SaleProperties {
     if (secret == null || secret.getBytes(StandardCharsets.UTF_8).length < TokenSigner.MIN_SECRET_BYTES) {
@@ -32,11 +33,14 @@ public record SaleProperties(String secret, int stock, Duration holdTtl, Instant
     if (price == null || price.signum() < 0) {
       throw new IllegalArgumentException("SALE_PRICE must be zero or more");
     }
+    if (orderServiceUrl == null || orderServiceUrl.getHost() == null) {
+      throw new IllegalArgumentException("ORDER_SERVICE_URL must be an absolute URL");
+    }
   }
 
   @Override
   public String toString() {
     return "SaleProperties[secret=***, stock=" + stock + ", holdTtl=" + holdTtl + ", startAt=" + startAt + ", item="
-        + item + ", price=" + price + "]";
+        + item + ", price=" + price + ", orderServiceUrl=" + orderServiceUrl + "]";
   }
 }

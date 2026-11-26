@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import lab.flashsale.common.RedisKeys;
+import lab.flashsale.common.RedisKeys.HoldMember;
 import lab.flashsale.saleapi.domain.Hold;
 import lab.flashsale.saleapi.port.ReserveOutcome;
 import lab.flashsale.saleapi.port.StockGate;
@@ -51,7 +52,7 @@ public final class RedisStockGate implements StockGate {
     if (holdId == null) {
       return Optional.empty();
     }
-    Double expiresAtMs = redis.opsForZSet().score(RedisKeys.HOLDS, holdId + ":" + userId);
+    Double expiresAtMs = redis.opsForZSet().score(RedisKeys.HOLDS, new HoldMember(holdId, userId).toString());
     return Optional.of(new ReserveOutcome.AlreadyHolds(Optional.ofNullable(expiresAtMs)
         .map(ms -> new Hold(UUID.fromString(holdId), Instant.ofEpochMilli(ms.longValue())))));
   }

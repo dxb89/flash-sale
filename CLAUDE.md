@@ -39,7 +39,8 @@ purpose and see a test fail, and if none does, first add a test pinning today's 
 ## Layout [grows]
 
 - `common`: the one owner of every value two services must agree on: token signing and verification, event records,
-  Redis key names, topic names. Services import these; they never spell a key or topic name themselves.
+  Redis key names, topic names. Services import these; they never spell a key or topic name themselves. It also
+  holds event delivery (publish, the `sale:retry` fallback, republish), the one rule every producer follows.
 - Each service's composition root is its Spring `@Configuration` classes; Lua scripts are beans there, loaded through
   `LuaScripts.load` in `common` (read once at startup: a script read per call deadlocked virtual threads under load).
 - Values every layer uses (a service returns them, a port speaks them) live in a service's `domain` package, which

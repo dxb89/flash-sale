@@ -7,7 +7,7 @@
 | M1 Skeleton and infrastructure | done (merged 2026-11-26) | see below |
 | M2 Waiting room | done (merged 2026-11-26) | see below |
 | M3 Sale API and the stock gate | done (merged 2026-11-26) | see below |
-| M4 Payment, sweeper and release | not started | |
+| M4 Payment, sweeper and release | check passed, in review | see below |
 | M5 Kafka to Postgres pipeline | not started | |
 | M6 Edge gateway | not started | |
 | M7 Load test and invariants | not started | |
@@ -67,20 +67,68 @@
   stock stayed 0 and each logged that it kept it; no token → 401; `GET /sale` shows `sold_out` with `Cache-Control:
   max-age=1, public`.
 
+## M4 verification (2026-11-26)
+
+- Check: every test that touches stock ends with stock + active holds + paid = the sale stock (an `@AfterEach` in
+  `RedisHoldStoreTest`, `PaymentServiceTest` and `PaymentHttpTest`); `./mvnw verify` green: 37 tests in `common`, 48
+  in `waiting-room`, 68 in `sale-api`, 44 in `order-service`; the order-service suite passed 5 runs in a row. Two full
+  runs started straight after those 5 failed before any test ran, at container startup (`testcontainers/ryuk`, then
+  `apache/kafka`); the reruns on an idle Docker passed.
+- The prompt's four tests: payment success (unit sold, `order.paid`, stock untouched); payment failure returns the
+  unit (`reservation.released`, `payment_failed`); expired holds return their unit exactly once while two sweepers
+  race (20 rounds of 50 holds: 50 releases a round, 1,000 events); a late payment on an expired hold is refunded
+  through the provider's `refund(idempotencyKey)` and gives no unit (`reservation.released`, `refunded`).
+- Also covered: a repeat pay after success gets the same order; a pending payment answers 202 and keeps the hold until
+  the webhook settles it; a repeated webhook changes nothing (no refund of a good payment); a failed webhook returns
+  the unit; a repeat pay after a decline answers `payment_failed` (`sale:payfail`, for `HOLD_TTL_S`), then `expired`
+  once it lapses; a late decline for a hold already gone is not remembered against the user's newer hold; a declined
+  webhook delivered twice releases once and counts the repeat as stale; a forged or unsigned webhook changes nothing;
+  no valid access token charges nothing (in order-service and, before forwarding, in sale-api); the mock charges once
+  per key across replicas, refunds once, and posts a signed webhook for a pending charge; sale-api maps every
+  order-service answer, a slow or unreachable order-service gives 503; settings validation; ArchUnit layers in
+  order-service.
+- Found and fixed on the way: (1) `SPEC.md`'s release script lost a unit when the user re-reserved after a TTL expiry
+  and before the sweeper ran (test first: stock + holds + paid = 9 of 10); the user approved the fix in the script and
+  the spec. (2) A pay retry racing the webhook that paid it answered 410 (the full suite caught it once; a test then
+  landed the confirm between the two reads deterministically); pay now reads the hold before paid.
+- Each of these was broken on purpose and its tests failed: the release script's `ZREM` gate, the old
+  skip-when-a-hold-key-exists release, the pay-confirm replay check, the refund, the release on failure, the webhook
+  signature check, the sweeper publishing only its own releases, sale-api's token check before forwarding.
+- Stack, empty volumes, `--scale sale-api=3 --scale waiting-room=2 --scale order-service=2`, `HOLD_TTL_S=15`,
+  `PAYMENT_FAILURE_RATE=0.2`, `PAYMENT_PENDING_RATE=0.2`, all 7 Java replicas healthy, driven from a separate
+  container: 150 users reserved (100 × 201, 50 × 409); 70 winners paid, repeating while 202: 44 × 200, 18 × 402, 8 ×
+  410 (pending charges that settled as failed). Right after: stock 26, holds 30, paid 44, sum 100. After the 15 s
+  holds expired: stock 56, holds 0, paid 44, sum 100. Events: 100 `reservation.created`, 44 `order.paid`, 56
+  `reservation.released` (30 expired, 26 payment_failed); no refunds needed; `sale:retry` empty; no errors in the
+  order-service logs. A paid user's repeat pay got the same order id, and a new reserve got `already_reserved`; pay
+  with no hold got 410, with no token 401.
+- Rerun after the code-review fixes, same stack and settings: 100 × 201, 50 × 409; 70 payers: 55 × 200, 15 × 402 and
+  no 410 (a repeat after a decline now answers 402); stock + holds + paid = 100 right after paying (holds 30) and
+  after expiry (holds 0); no warnings or exceptions in the order-service logs. (A run just before, with 54 × 200 and
+  16 × 402, the same sums, and events matching Redis (54 paid, 46 released), logged two lines matching "exception"
+  that were not kept; the rerun had none.)
+- Rerun after code-review round 2 (late declines no longer remembered), same stack and settings: 100 × 201, 50 × 409;
+  70 payers: 49 × 200, 21 × 402, no 410; stock + holds + paid = 100 right after paying (holds 30) and after expiry
+  (holds 0); events exactly matching Redis: 100 `reservation.created`, 49 `order.paid`, 51 `reservation.released` (30
+  expired, 21 payment_failed); a paid user's repeat pay got the same order id; no warnings, errors or exceptions in
+  the order-service logs.
+
 ## Open items
 
 - Static Compose test (only the gateway publishes a port; every service has a healthcheck and a memory limit):
   add in M6, when the gateway exists.
-- ArchUnit layer test: in `waiting-room` since M2 and `sale-api` since M3; add the same test to `order-service`
-  (M4).
+- ArchUnit layer test: in all three services (since M2, M3, M4).
 - Service health: `waiting-room` and `sale-api` cover Redis (M2, M3). Kafka has no Spring Boot health indicator,
-  and sale-api stays healthy without Kafka on purpose (events wait in `sale:retry`). `order-service` gains Redis
-  and Postgres health in M4 and M5.
-- Metrics registered in Micrometer but not yet served over HTTP: `waiting_room.admitter.last_completed` (M2),
-  `sale_api.retry_republisher.last_completed`, `sale_api.events.retried`, `.dropped`, `.lost`, `.warmup_failed` and
-  `sale_api.view.stale` (M3). Actuator exposes only `health`
-  until the Prometheus endpoint and the alerts arrive in M8.
-- Events lost with no retry left (`shortcut:` in `EventDelivery`, counted as `sale_api.events.lost` where the
+  and sale-api stays healthy without Kafka on purpose (events wait in `sale:retry`). `order-service` covers Redis
+  since M4 and gains Postgres health in M5.
+- Metrics registered in Micrometer but not yet served over HTTP: `waiting_room.admitter.last_completed` (M2);
+  `sale_api.retry_republisher.last_completed` and `sale_api.view.stale` (M3); in every producer `events.retried`,
+  `.dropped`, `.lost` and `.warmup_failed` (named `sale_api.events.*` in M3, shared since M4);
+  `sale_api.pay.unavailable`, `order_service.sweeper.last_completed`,
+  `order_service.retry_republisher.last_completed`, `order_service.payments.refunded` and
+  `order_service.payments.stale` (M4). Actuator exposes only `health` until the Prometheus endpoint and the alerts
+  arrive in M8.
+- Events lost with no retry left (`shortcut:` in `EventDelivery`, counted as `events.lost` where the
   process lives to count it): one popped from `sale:retry` by an instance that crashes before sending it; one whose
   publish fails while Redis is down too; one whose instance dies within the 100 ms it waits for the broker's ack. The
   reconciler (M5) recreates the record.
@@ -89,7 +137,15 @@
   warm-up at startup was added). Those events went to `sale:retry` as well, so the topic held duplicates: 118 to 150
   events, always exactly 100 distinct `eventId`s, none lost. Tune `PUBLISH_WAIT` in M7 against measured latency.
 - For M5's consumer: a `reservation.created` republished from `sale:retry` can arrive after the same user's
-  `order.paid` (M4), and an event can arrive twice (a late original and its republished copy share an `eventId`).
-  Invariant 6 covers both: dedupe by `eventId`, ignore a stale transition.
-- Redis command and connect timeouts are 1 s in `sale-api` since M3 (Lettuce's default is 60 s); `waiting-room` still
-  has the default, to align when its next change lands.
+  `order.paid`, and an event can arrive twice (a late original and its republished copy share an `eventId`). A late
+  payment adds a `reservation.released` (`refunded`) after the sweeper's (`expired`) for the same reservation.
+  Invariant 6 covers all three: dedupe by `eventId`, ignore a stale transition.
+- The mock provider settles pending charges from an in-process timer (`shortcut:` in `MockPaymentProvider`): a pending
+  charge whose replica dies first stays pending, its hold expires, and the sweeper returns the unit. A real provider
+  settles on its own side.
+- For M5's reconciler: the mock posts a webhook at most three times. If all three fail (say Redis is down, so the
+  endpoint answers 500) and the user doesn't repeat pay before the hold expires, a succeeded charge is never applied
+  or refunded: the sweeper releases the unit and a later pay finds no hold. The reconciler should refund succeeded
+  charges that have no order (`shortcut:` in `MockPaymentProvider`).
+- Redis command and connect timeouts are 1 s in every service (sale-api since M3, waiting-room and order-service
+  since M4; Lettuce's default is 60 s).

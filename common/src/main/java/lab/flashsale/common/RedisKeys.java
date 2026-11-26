@@ -14,7 +14,7 @@ public final class RedisKeys {
 
   /** Integer: the stock, units neither held nor paid for (it starts at the sale stock, SALE_STOCK). */
   public static final String STOCK = "sale:stock";
-  /** Sorted set: active holds, {@code reservationId:userId} scored by expiry epoch ms. */
+  /** Sorted set: active holds, {@link HoldMember}s scored by expiry epoch ms. */
   public static final String HOLDS = "sale:holds";
   /** List: encoded events whose publish failed, waiting to be republished. */
   public static final String RETRY = "sale:retry";
@@ -24,9 +24,42 @@ public final class RedisKeys {
     return "sale:hold:" + userId;
   }
 
+  /** A member of {@link #HOLDS}: {@code reservationId:userId}. The Lua scripts spell the same format. */
+  public record HoldMember(String reservationId, String userId) {
+
+    @Override
+    public String toString() {
+      return reservationId + ":" + userId;
+    }
+
+    /** Splits at the first colon: a reservation id (a UUID) has none. */
+    public static HoldMember parse(String member) {
+      int colon = member.indexOf(':');
+      if (colon <= 0) {
+        throw new IllegalArgumentException("not a hold member: " + member);
+      }
+      return new HoldMember(member.substring(0, colon), member.substring(colon + 1));
+    }
+  }
+
+  /** String with TTL: the reservation id of the user's last declined payment, so a repeat pay learns it failed. */
+  public static String paymentFailed(String userId) {
+    return "sale:payfail:" + userId;
+  }
+
   /** String: set once the user has paid, so they cannot reserve again. */
   public static String paid(String userId) {
     return "sale:paid:" + userId;
+  }
+
+  /** String: the mock payment provider's charge for one idempotency key (lab only, order-service). */
+  public static String mockCharge(String idempotencyKey) {
+    return "mockpay:charge:" + idempotencyKey;
+  }
+
+  /** String: set once the mock payment provider refunded this idempotency key (lab only, order-service). */
+  public static String mockRefund(String idempotencyKey) {
+    return "mockpay:refund:" + idempotencyKey;
   }
 
   /** String with TTL: {@code reservationId:expiresAtMs} of the reserve this key created. */
