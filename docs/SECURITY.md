@@ -1,6 +1,7 @@
 # Security
 
-The classes every commit is checked against, the scans, and how to run a full audit. Rules for when each runs live in `CLAUDE.md` (Security).
+The classes every commit is checked against, the scans, and how to run a full audit. Rules for when each runs live in
+`CLAUDE.md` (Security).
 
 ## Classes
 
@@ -17,8 +18,9 @@ The classes every commit is checked against, the scans, and how to run a full au
 6. **Secrets and failing safe:** no secrets or tokens in logs, errors or traces; generic error bodies; every error path
    fails closed or degrades visibly, never open by accident.
 7. **Hardening:** Java services run as a non-root user; only the gateway publishes a host port; memory limits set.
-8. **Supply chain:** images pinned by version (`redis:7.x.y`, `postgres:16.x`, `nginx:1.27.x`, `apache/kafka:3.x.y`),
-   the Maven wrapper and plugin versions pinned in the parent pom.
+8. **Supply chain:** images pinned by version (`redis:7.x.y`, `postgres:16.x`, `nginx:1.27.x`, `apache/kafka:3.x.y`,
+   `eclipse-temurin:21.x`), the Maven wrapper by checksum, plugin and scanner versions pinned in the parent pom or
+   named with their version on the command line.
 9. **Cryptography:** reservation ids, event ids and token nonces from `SecureRandom` (`UUID.randomUUID()`); the HMAC
    key at least 256 bits.
 10. **Logging and alerting:** bursts of 401/429 and any DLQ message are alerted on; a trace id travels across services
@@ -26,12 +28,22 @@ The classes every commit is checked against, the scans, and how to run a full au
 
 ## Scans
 
-Run with every audit and whenever the parent pom's versions change; results to `docs/STATUS.md`: `./mvnw org.owasp:dependency-check-maven:check`, and
-`gitleaks` over the whole history (false positives in `.gitleaksignore`, each with its reason).
+Run with every audit and whenever the parent pom's versions change; results go to `docs/STATUS.md`:
+
+- `./mvnw org.owasp:dependency-check-maven:<version>:check`, with the version written out (class 8); a finding with a
+  CVSS score of 7 or more is fixed or answered before the audit closes.
+- `gitleaks` over the whole history; each false positive goes in `.gitleaksignore` with its reason.
 
 ## How to run an audit
 
-Start with a design pass (who can reach which endpoint, the path a token and a userId take,
-do the invariants still hold for what changed since the last audit?), then the classes one by one. Reproduce a finding
-where it's cheap and verify the fix the same way. Rank findings by who can trigger them (anyone, an admitted user,
-only a compromised service) and what they cost (oversell, unfair order, availability, money). Each finding: what it is,
+1. **Design pass:** who can reach which endpoint (the gateway's routes against every service's routes), the path a
+   token and a userId take from join to payment, and whether the invariants in `CLAUDE.md` still hold for everything
+   changed since the last audit.
+2. **The classes one by one**, over the whole repo, then the scans.
+3. **Each finding:** what it is; who can trigger it (anyone, an admitted user, only a compromised service) and how;
+   what it costs (oversell, unfair order, availability, money, a leaked secret); the fix; and the test that proves
+   the fix. Reproduce a finding where it's cheap, and verify the fix the same way.
+4. **Rank** findings by who can trigger them, then by cost. Fix the ones anyone or an admitted user can trigger before
+   the milestone closes; the rest get the user's decision.
+5. **Record** the audit in `docs/STATUS.md`: date, commit, every class with its result ("checked, nothing found" for a
+   clean one, so coverage is visible), the scan results, and each finding with its status.
