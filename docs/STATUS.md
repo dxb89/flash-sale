@@ -4,7 +4,7 @@
 
 | Milestone | State | Check result |
 | --- | --- | --- |
-| M1 Skeleton and infrastructure | check passed, in review | see below |
+| M1 Skeleton and infrastructure | done (merged 2026-11-26) | see below |
 | M2 Waiting room | not started | |
 | M3 Sale API and the stock gate | not started | |
 | M4 Payment, sweeper and release | not started | |
