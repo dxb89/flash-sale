@@ -95,6 +95,10 @@ services:
   # One-shot: creates the topics (auto-create is off), then exits 0. Safe to rerun.
   kafka-init:
     image: apache/kafka:3.9.2
+    deploy:
+      resources:
+        limits:
+          memory: 256M
     depends_on:
       kafka:
         condition: service_healthy
@@ -172,6 +176,38 @@ services:
         condition: service_healthy
       kafka-init:
         condition: service_completed_successfully
+
+  # The only service with a host port (SPEC.md, Docker Compose spec): the edge.
+  gateway:
+    image: nginxinc/nginx-unprivileged:1.27.5-alpine
+    restart: unless-stopped
+    ports:
+      # 8080 by default (SPEC.md); GATEWAY_PORT moves it where 8080 is taken. Bound to this machine only unless
+      # GATEWAY_BIND says otherwise (0.0.0.0 to let the LAN in).
+      - "${GATEWAY_BIND:-127.0.0.1}:${GATEWAY_PORT:-8080}:8080"
+    environment:
+      GATEWAY_RATE_QUEUE: ${GATEWAY_RATE_QUEUE:-5r/s}
+      GATEWAY_RATE_RESERVE: ${GATEWAY_RATE_RESERVE:-2r/s}
+      GATEWAY_RATE_SALE: ${GATEWAY_RATE_SALE:-20r/s}
+    volumes:
+      - ./gateway/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./gateway/security-headers.conf:/etc/nginx/snippets/security-headers.conf:ro
+      - ./gateway/static:/usr/share/nginx/html:ro
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+    healthcheck:
+      # 127.0.0.1: localhost resolves to IPv6 first, and the gateway listens on IPv4.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    depends_on:
+      waiting-room:
+        condition: service_healthy
+      sale-api:
+        condition: service_healthy
 
 volumes:
   redis-data:

@@ -42,6 +42,8 @@ public final class MockPaymentProvider implements PaymentProvider, AutoCloseable
   public record Behaviour(Duration delay, double failureRate, double pendingRate, Duration webhookDelay) {}
 
   static final int WEBHOOK_ATTEMPTS = 3;
+  /** How long the mock remembers a charge or a refund: far beyond a sale, so the state doesn't grow for good. */
+  static final Duration KEPT = Duration.ofDays(7);
 
   private static final Logger LOG = LoggerFactory.getLogger(MockPaymentProvider.class);
 
@@ -69,7 +71,7 @@ public final class MockPaymentProvider implements PaymentProvider, AutoCloseable
     sleep(behaviour.delay());
     String key = RedisKeys.mockCharge(charge.idempotencyKey());
     MockCharge decided = decide(charge.userId());
-    if (Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(key, decided.encode()))) {
+    if (Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(key, decided.encode(), KEPT))) {
       if (decided.status().equals("pending")) {
         timer.schedule(() -> settle(charge, key, decided, 1), behaviour.webhookDelay().toMillis(),
             TimeUnit.MILLISECONDS);
@@ -113,7 +115,8 @@ public final class MockPaymentProvider implements PaymentProvider, AutoCloseable
 
   @Override
   public boolean refund(String idempotencyKey) {
-    return Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(RedisKeys.mockRefund(idempotencyKey), "refunded"));
+    return Boolean.TRUE.equals(
+        redis.opsForValue().setIfAbsent(RedisKeys.mockRefund(idempotencyKey), "refunded", KEPT));
   }
 
   private MockCharge decide(String userId) {
@@ -131,7 +134,7 @@ public final class MockPaymentProvider implements PaymentProvider, AutoCloseable
 
   private void settle(Charge charge, String key, MockCharge pending, int attempt) {
     MockCharge settled = pending.settled();
-    redis.opsForValue().set(key, settled.encode());
+    redis.opsForValue().set(key, settled.encode(), KEPT);
     boolean succeeded = settled.status().equals("succeeded");
     String body = new PaymentWebhook(charge.userId(), charge.reservationId(), succeeded, settled.paymentRef())
         .toJson();

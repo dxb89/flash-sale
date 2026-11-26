@@ -2,6 +2,7 @@ package lab.flashsale.orderservice.adapter;
 
 import java.sql.Timestamp;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -64,6 +65,12 @@ public final class JdbcRecordStore implements RecordStore {
   @Override
   public Set<UUID> paidReservationIds() {
     return new HashSet<>(jdbc.sql("SELECT id FROM reservation WHERE status = 'paid'").query(UUID.class).list());
+  }
+
+  @Override
+  public int pruneProcessedEvents(Instant before) {
+    return jdbc.sql("DELETE FROM processed_events WHERE processed_at < :before")
+        .param("before", Timestamp.from(before)).update();
   }
 
   @Override

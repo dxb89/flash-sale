@@ -1,0 +1,20 @@
+# gitleaks false positives (docs/SECURITY.md, Scans): each fingerprint with its reason. These are lines in commits
+# already on main, whose fingerprints never change; a false positive in a new commit gets an inline
+# "gitleaks:allow" comment with its reason instead (a fingerprint names its commit, which an amend changes).
+
+# Test fixtures: made-up keys for tests (test-secret-…, webhook-secret-…, 0123…), never used outside them.
+1efec566ce2219c30db3705da81339c2f1f0268a:order-service/src/test/java/lab/flashsale/orderservice/HealthEndpointTest.java:generic-api-key:17
+1efec566ce2219c30db3705da81339c2f1f0268a:order-service/src/test/java/lab/flashsale/orderservice/config/OrderPropertiesTest.java:generic-api-key:16
+1efec566ce2219c30db3705da81339c2f1f0268a:order-service/src/test/java/lab/flashsale/orderservice/entry/PaymentHttpTest.java:generic-api-key:38
+69e9c3c58ba3e8eec26778c3133e45b01341ff1c:common/src/test/java/lab/flashsale/common/token/TokenSignerTest.java:generic-api-key:15
+69e9c3c58ba3e8eec26778c3133e45b01341ff1c:waiting-room/src/test/java/lab/flashsale/waitingroom/HealthEndpointTest.java:generic-api-key:17
+69e9c3c58ba3e8eec26778c3133e45b01341ff1c:waiting-room/src/test/java/lab/flashsale/waitingroom/config/WaitingRoomPropertiesTest.java:generic-api-key:14
+69e9c3c58ba3e8eec26778c3133e45b01341ff1c:waiting-room/src/test/java/lab/flashsale/waitingroom/entry/QueueHttpTest.java:generic-api-key:22
+a2dd856d28bfaf18505474cb7f4508a878362797:sale-api/src/test/java/lab/flashsale/saleapi/HealthEndpointTest.java:generic-api-key:20
+a2dd856d28bfaf18505474cb7f4508a878362797:sale-api/src/test/java/lab/flashsale/saleapi/config/SalePropertiesTest.java:generic-api-key:17
+a2dd856d28bfaf18505474cb7f4508a878362797:sale-api/src/test/java/lab/flashsale/saleapi/entry/SaleHttpTest.java:generic-api-key:32
+b579acaf174475f6ba94e9558a18df02cd524560:order-service/src/test/java/lab/flashsale/orderservice/entry/PaymentHttpTest.java:generic-api-key:38
+b579acaf174475f6ba94e9558a18df02cd524560:order-service/src/test/java/lab/flashsale/orderservice/entry/PipelineTest.java:generic-api-key:43
+
+# README: "curl -s localhost:8082/actuator/health" matched the generic-api-key pattern; it is a port and a path.
+4c72981d851f44403058693f5d60b48512cb3bd8:README.md:generic-api-key:20

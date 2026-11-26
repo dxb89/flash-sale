@@ -238,7 +238,7 @@ One `docker-compose.yml` runs the whole stack. Each Java service has a multi-sta
 
 | Service | Image or build | Port | Depends on | Notes |
 | --- | --- | --- | --- | --- |
-| `gateway` | `nginx:1.27` | 8080 | waiting-room, sale-api | Static page, 1 s cache on `/sale`, `limit_req`, `auth_request` to `waiting-room /internal/verify` for `/sale/reserve` and `/sale/pay` |
+| `gateway` | `nginxinc/nginx-unprivileged:1.27.5-alpine` (nginx 1.27, non-root) | 8080 (`GATEWAY_PORT`, on `GATEWAY_BIND`, 127.0.0.1 by default) | waiting-room, sale-api | Static page, 1 s cache on `/sale` (nginx counts whole seconds: up to 2 s), `limit_req` per IP (`GATEWAY_RATE_QUEUE`, `GATEWAY_RATE_RESERVE`, `GATEWAY_RATE_SALE`; 429 `rate_limited`), `auth_request` to `waiting-room /internal/verify` for `/sale/reserve` and `/sale/pay`; `/internal/*` and `/webhooks/*` not routed |
 | `waiting-room` | build `./waiting-room` | 8081 | redis | Scale to 2 replicas; `ADMIT_PER_SEC=300` |
 | `sale-api` | build `./sale-api` | 8082 | redis, kafka | Scale to 3 replicas |
 | `order-service` | build `./order-service` | 8083 | postgres, redis, kafka | 2 replicas; runs consumer, sweeper, reconciler, mock payment |
@@ -249,7 +249,7 @@ One `docker-compose.yml` runs the whole stack. Each Java service has a multi-sta
 
 Conventions:
 
-- All config comes from environment variables with defaults in `application.yml`. Key variables: `WR_SECRET`, `ADMIT_PER_SEC`, `ACCESS_TTL_S`, `HOLD_TTL_S`, `SALE_STOCK`, `SALE_START_AT`, `SALE_ITEM`, `SALE_PRICE`, `ORDER_SERVICE_URL`, and the mock provider's `PAYMENT_DELAY_MS`, `PAYMENT_FAILURE_RATE`, `PAYMENT_PENDING_RATE`, `PAYMENT_WEBHOOK_DELAY_MS`, `PAYMENT_WEBHOOK_SECRET`.
+- All config comes from environment variables with defaults in `application.yml`. Key variables: `WR_SECRET`, `ADMIT_PER_SEC`, `ACCESS_TTL_S`, `HOLD_TTL_S`, `SALE_STOCK`, `SALE_START_AT`, `SALE_ITEM`, `SALE_PRICE`, `ORDER_SERVICE_URL`, the gateway's `GATEWAY_PORT`, `GATEWAY_BIND` and `GATEWAY_RATE_*`, and the mock provider's `PAYMENT_DELAY_MS`, `PAYMENT_FAILURE_RATE`, `PAYMENT_PENDING_RATE`, `PAYMENT_WEBHOOK_DELAY_MS`, `PAYMENT_WEBHOOK_SECRET`.
 - Every service has a healthcheck (Spring Actuator `/actuator/health`) and `depends_on` uses `condition: service_healthy`.
 - Scaling by `docker compose up --scale sale-api=3` must work, so services must not bind fixed host ports (only the gateway publishes 8080).
 - Set memory limits (for example 512 MB per Java service) so lab behavior stays honest. Set `-XX:MaxRAMPercentage=75`.

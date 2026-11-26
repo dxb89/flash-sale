@@ -16,6 +16,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.DoubleSupplier;
+import lab.flashsale.common.RedisKeys;
 import lab.flashsale.orderservice.domain.Charge;
 import lab.flashsale.orderservice.domain.PaymentResult;
 import lab.flashsale.orderservice.domain.PaymentWebhook;
@@ -82,6 +83,18 @@ class MockPaymentProviderTest {
       assertThat(listed.userId()).isEqualTo("user-1");
       assertThat(listed.paymentRef()).startsWith("mock-");
     });
+  }
+
+  /** F7 (end-of-M6 audit): the mock's state expires instead of growing for good. */
+  @Test
+  void chargesAndRefundsExpireAfterSevenDays() {
+    var provider = provider(0.0, 0.0, () -> 0.9);
+    provider.charge(charge);
+    provider.refund(charge.idempotencyKey());
+
+    long week = Duration.ofDays(7).toSeconds();
+    assertThat(redis.getExpire(RedisKeys.mockCharge(charge.idempotencyKey()))).isBetween(week - 10, week);
+    assertThat(redis.getExpire(RedisKeys.mockRefund(charge.idempotencyKey()))).isBetween(week - 10, week);
   }
 
   @Test

@@ -16,8 +16,10 @@ docker compose up --build -d       # the full stack; wait until `docker compose 
 docker compose down                # stop (add -v to delete the Redis, Postgres and Kafka volumes)
 ```
 
-Until the gateway arrives (M6), no service publishes a host port. Check a service from inside the network, for
-example `docker compose exec sale-api curl -s localhost:8082/actuator/health`.
+Open the sale page at <http://localhost:8080> (`GATEWAY_PORT` if 8080 is taken on your machine; it listens on this
+machine only unless `GATEWAY_BIND` says otherwise). The gateway is the only service with a host port; check another
+service from inside the network, for example
+`docker compose exec sale-api curl -s localhost:8082/actuator/health`. <!-- gitleaks:allow (a port and a path) -->
 
 ## Services
 
@@ -29,6 +31,23 @@ example `docker compose exec sale-api curl -s localhost:8082/actuator/health`.
 | `redis` | 6379 | Stock gate and queue state (`appendfsync always`) |
 | `postgres` | 5432 | Durable record |
 | `kafka` | 9092 | Event pipeline; `kafka-init` creates `flash-sale.orders` and `flash-sale.orders.dlq` (12 partitions) |
+
+## Gateway
+
+Nginx (`nginxinc/nginx-unprivileged:1.27.5-alpine`, non-root), config in `gateway/default.conf.template`, sale page in
+`gateway/static/`. It serves the page and routes:
+
+| Path | Goes to | At the edge |
+| --- | --- | --- |
+| `/queue/*` | waiting-room | rate limit `GATEWAY_RATE_QUEUE` per IP (burst 20) |
+| `GET /sale` | sale-api | cached 1 s, counted in whole seconds, so a view can be up to 2 s old (one request to sale-api per expiry, whatever the query string; the last view while sale-api is slow or down, logged as `cache=STALE`), rate limit `GATEWAY_RATE_SALE` (burst 40); `X-Cache` shows nginx's cache status (HIT, MISS, EXPIRED, STALE, UPDATING) |
+| `POST /sale/reserve`, `POST /sale/pay` | sale-api | the access token checked first (`auth_request` to waiting-room's `/internal/verify`; 401 without a valid one), rate limit `GATEWAY_RATE_RESERVE` (burst 5) |
+| `/internal/*`, `/webhooks/*`, `/actuator/*`, other `/sale/*` | nowhere | 404 |
+
+Over a limit: 429 `{"error":"rate_limited"}`; an upstream or the token check unreachable: 503 `{"error":"unavailable"}`.
+Request bodies are capped at 1 KB (headers keep nginx's default limit), a client gets 5 s to send its request and 10 s
+to read the answer, and the services' own error bodies pass through unchanged. Check it all from the host with
+`scripts/check-gateway.sh` (`GATEWAY_URL` if not on :8080; exit status 1 on any failure).
 
 ## Waiting room API
 
@@ -78,8 +97,8 @@ replica's sweeper releases expired holds (`reservation.released`, `expired`); th
 each hold.
 
 The lab's payment provider is a mock inside order-service: each charge is decided once per idempotency key and kept in
-Redis (`mockpay:*`), so every replica sees the same charge. A pending charge settles after `PAYMENT_WEBHOOK_DELAY_MS`
-and the mock posts the signed result to the replica's own webhook, up to three times.
+Redis for 7 days (`mockpay:*`), so every replica sees the same charge. A pending charge settles after
+`PAYMENT_WEBHOOK_DELAY_MS` and the mock posts the signed result to the replica's own webhook, up to three times.
 
 ## The record in Postgres
 
@@ -97,7 +116,8 @@ order-service also writes the sale into Postgres (Flyway migrations in `order-se
   records holds and payments whose events never arrived (a gap seen on two passes in a row, so an event still in Kafka
   is not overwritten), marks reserved rows whose hold is gone as released, refunds charges that succeeded with no
   order and no hold, and measures the stock invariant (from one atomic Redis read) and the Redis/Postgres gap, naming
-  any paid reservation only one side has.
+  any paid reservation only one side has. It also forgets `processed_events` ids older than 15 days: Kafka keeps an
+  event up to 14 days by default (7 days' retention, deleted in 7-day segments), so no redelivery outlives its id.
 
 To look at the record: `docker compose exec postgres psql -U flashsale -d flashsale`. To check it matches Redis after
 a run (the M5 Check): `scripts/check-record.sh --events` (exit status 1 on any mismatch; set `SALE_STOCK` if you
@@ -117,6 +137,11 @@ changed it).
 | `SALE_START_AT` | `1970-01-01T00:00:00Z` (live at once) | `sale-api`: ISO-8601 instant the sale opens; reserves before it get 409 `not_started` |
 | `SALE_ITEM` | `Lab Edition Sneaker` | `sale-api`: item name shown by `GET /sale` |
 | `SALE_PRICE` | `99.00` | `sale-api`: price shown by `GET /sale`, in EUR; `order-service`: what the provider charges |
+| `GATEWAY_PORT` | 8080 | `gateway`: the host port it publishes |
+| `GATEWAY_BIND` | `127.0.0.1` | `gateway`: the host address it publishes on (`0.0.0.0` lets the LAN in) |
+| `GATEWAY_RATE_QUEUE` | `5r/s` | `gateway`: `/queue/*` requests per second per IP |
+| `GATEWAY_RATE_RESERVE` | `2r/s` | `gateway`: reserve and pay requests per second per IP |
+| `GATEWAY_RATE_SALE` | `20r/s` | `gateway`: `GET /sale` requests per second per IP (most are served from its 1 s cache) |
 | `ORDER_SERVICE_URL` | `http://order-service:8083` | `sale-api`: where `POST /sale/pay` forwards to |
 | `PAYMENT_DELAY_MS` | 200 | `order-service`: how long each mock charge takes |
 | `PAYMENT_FAILURE_RATE` | 0.05 | `order-service`: share of mock charges declined (0 to 1) |

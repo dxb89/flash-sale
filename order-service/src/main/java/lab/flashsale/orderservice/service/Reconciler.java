@@ -38,6 +38,13 @@ public final class Reconciler {
 
   /** Holds expired longer ago than this are the reconciler's to release: the sweeper, every second, missed them. */
   static final Duration SWEEPER_GRACE = Duration.ofSeconds(10);
+  /**
+   * How long a processed event id is kept: longer than Kafka keeps an event. Its default retention is 7 days, but it
+   * deletes whole segments, which roll every 7 days, so an event can stay up to 14 days; a group that lost its offsets
+   * and replays from the start finds every id still here. (A replay would be harmless anyway: events apply only as
+   * valid transitions on the stored row.)
+   */
+  static final Duration DEDUP_WINDOW = Duration.ofDays(15);
   /** How many reservation ids a drift warning names. */
   static final int NAMED = 10;
 
@@ -95,6 +102,11 @@ public final class Reconciler {
     if (released > 0) {
       releasedCount.increment(released);
       LOG.warn("released {} expired holds the sweeper had not reached", released);
+    }
+
+    int pruned = records.pruneProcessedEvents(clock.instant().minus(DEDUP_WINDOW));
+    if (pruned > 0) {
+      LOG.info("forgot {} processed event ids older than {}", pruned, DEDUP_WINDOW);
     }
 
     // Load, in an order that keeps every race on the safe side:

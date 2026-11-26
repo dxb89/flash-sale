@@ -1,5 +1,6 @@
 package lab.flashsale.orderservice.port;
 
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -25,6 +26,9 @@ public interface RecordStore {
 
   /** The reservations recorded as paid. */
   Set<UUID> paidReservationIds();
+
+  /** Forgets processed event ids recorded before {@code before}; returns how many. */
+  int pruneProcessedEvents(Instant before);
 
   /** Sets the limit the paid-orders backstop enforces. */
   void setSaleStock(long saleStock);

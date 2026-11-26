@@ -9,7 +9,7 @@
 | M3 Sale API and the stock gate | done (merged 2026-11-26) | see below |
 | M4 Payment, sweeper and release | done (merged 2026-11-26) | see below |
 | M5 Kafka to Postgres pipeline | done (merged 2026-11-27) | see below |
-| M6 Edge gateway | not started | |
+| M6 Edge gateway | check passed, in review | see below |
 | M7 Load test and invariants | not started | |
 | M8 Observability and chaos | not started | |
 
@@ -167,10 +167,103 @@
   attempts (`withStartupAttempts(3)`); the suite passed after that, though no run has yet shown a retry saving a
   start.
 
+## M6 verification (2026-11-27)
+
+- Check, on a fresh `docker compose up --build` from empty volumes with `--scale sale-api=3 --scale waiting-room=2`
+  (`GATEWAY_PORT=8088`: Gitea holds 8080 on this machine), after the code review's fixes: `scripts/check-gateway.sh`
+  passed all 15 checks. An unauthenticated reserve gets 401 `{"error":"invalid_token"}` at the gateway, and pay, a
+  forged token and a queue token get 401 too; an admitted user joined, was admitted, reserved and paid through the
+  gateway. Also: the sale page is served; `GET /sale` is fetched once then cached, and a query string does not bypass
+  the cache; a burst of 60 joins from one IP is rate limited (429); `/internal/*`, `/webhooks/*` and `/actuator/*` are
+  not routed (404); only the gateway publishes a host port (`docker compose ps` showed it on 127.0.0.1:8088, the
+  127.0.0.1 default `ComposeFileTest` pins). `scripts/check-record.sh --events` passed afterwards. Probes: with
+  sale-api stopped, `GET /sale` answered 200 from the cache, `X-Cache: STALE`, logged `cache=STALE`; ten pays with a
+  valid token opened no new connection to waiting-room (keep-alive held), while rejected tokens still close some (not
+  a hot path).
+- `./mvnw verify` green: 39 tests in `common` (with the new `ComposeFileTest`), 48 in `waiting-room`, 68 in
+  `sale-api`, 86 in `order-service`. `ComposeFileTest` failed when sale-api was given a published port.
+- Found on the way: the token check's subrequest went out as the original POST, and with a Host header `waiting_room`
+  that Tomcat rejects (a location with its own `proxy_set_header` lines inherits none from the server, so nginx sends
+  the upstream's name): every reserve got 503 until the upstreams were named like the services and the subrequest sent
+  GET. The same inheritance had dropped its keep-alive header (found in review; set again). The gateway's healthcheck
+  called `localhost`, which resolved to IPv6 (now 127.0.0.1). `location = /sale`, having its own `add_header`, had
+  dropped the security headers (now one included file).
+
+## Security audit, end of M6 (2026-11-27)
+
+- Scope: every class in `docs/SECURITY.md`, the whole repo, at the M6 commit on branch `m6-gateway` (on main
+  `cc4b1e2`; its final id is the one merged). Design pass: the gateway is the only way in; a token and a userId travel
+  join (`X-User-Id`, read only there) → queue token → access token → reserve and pay, where the gateway and then each
+  service verify it and take the user from `sub`. The invariants in `CLAUDE.md` still hold for the M6 change, which
+  only routes and limits.
+- Scans: gitleaks 8.24.3 (`zricethezav/gitleaks:v8.24.3`) over the whole history: 13 findings in the commits on main,
+  all the generic-api-key pattern and all false positives (12 test fixtures with made-up keys, 1 README `curl
+  localhost:8082/actuator/health`), recorded in `.gitleaksignore` with their reasons; the two such lines in the M6
+  commit carry an inline `gitleaks:allow` with the reason (fingerprints name a commit, which an amend changes); rerun:
+  no leaks. OWASP dependency-check: not run, by the user's decision (it needs the NVD database, slow without an API
+  key); open for the M8 audit.
+- 1 Authentication: two findings, accepted by the user for the lab (F2, F8). Otherwise checked, nothing found:
+  HMAC-SHA256 compared in constant time; `typ`, `sub` and `exp` checked; a queue token is refused as an access token
+  at the gateway (probed by the check script) and in each service; `WR_SECRET` and `PAYMENT_WEBHOOK_SECRET` have no
+  default outside Compose, and a service without them does not start.
+- 2 Access control: checked, nothing found (reserve and pay rejected without a valid token at the gateway, 401, and
+  again in sale-api and order-service; an `X-User-Id` header on reserve through the gateway was ignored, the hold went
+  to the token's user; `/internal/*`, `/webhooks/*`, `/actuator/*` not routed).
+- 3 Resource exhaustion: two findings fixed (F1, F7), one accepted by the user for the lab (F6). Otherwise: per-IP
+  `limit_req` on every route, request bodies capped at 1 KB (a 4 KB body got 413), 5 s for a client to send its
+  request and 10 s to read the answer, and a timeout on every outbound call (gateway 2/5/10 s, Redis 1 s, Kafka 1 s
+  and 100 ms, Postgres 2 s and 5 s, order-service 5 s, webhooks 5 s).
+- 4 SQL injection: checked, nothing found (every statement in main code is a static string with bound parameters).
+- 5 Integrity: one finding, open for production (F3). Otherwise: consumers decode events into validated records and
+  act through the transitions on the stored state, and the backstop rejects paid orders past the sale stock; JSON
+  only; the webhook is authenticated before it is read.
+- 6 Secrets and failing safe: one finding, accepted for the lab (F4). Otherwise: no tokens or secrets in log calls or
+  error bodies, secrets masked in config `toString`, the gateway's access log has no Authorization header, and an
+  unreachable token check answers 503 (fails closed).
+- 7 Hardening: one finding, fixed (F5); see also F3. Java services run as `app`, the gateway as uid 101; only the
+  gateway publishes a port, and every service has a memory limit (`ComposeFileTest`); the gateway hides its version.
+- 8 Supply chain: one finding, open (F10); dependency-check not run (see Scans). Images and the Maven wrapper are
+  pinned.
+- 9 Cryptography: checked, nothing found (reservation, event and order ids from `UUID.randomUUID()` or derived from
+  one; HMAC keys at least 32 bytes; the mock's outcome draws use `ThreadLocalRandom`, which decides nothing
+  security-relevant).
+- 10 Logging and alerting: one finding, open for M8 (F9).
+- Findings, by who can trigger them, then cost:
+  - F1 (anyone, availability; class 3), fixed: `GET /sale?anything` bypassed the 1 s cache, one request per distinct
+    query string to sale-api (four queries, four MISSes). The cache key is now the path; the check script covers it.
+  - F6 (anyone, availability; class 3), accepted by the user for the lab (2026-11-27): join is open to any `X-User-Id`
+    (the lab's identity, SPEC.md), limited per IP; many IPs can grow `wr:users` (about 1 GB at 10M users). Production:
+    real authentication (SPEC.md).
+  - F7 (anyone, over time, availability; class 3), fixed at the user's decision: `processed_events` and the mock's
+    `mockpay:*` keys only grew. The reconciler now forgets event ids older than 15 days (Kafka keeps an event up to 14
+    days by default: 7 days' retention, deleted by whole 7-day segments), and the mock's keys expire after 7 days; a
+    test covers each.
+  - F5 (anyone on the LAN, exposure; class 7), fixed at the user's decision: the gateway published on every interface.
+    It now binds to `GATEWAY_BIND`, 127.0.0.1 by default; `ComposeFileTest` pins that and failed without it.
+  - F2 (anyone on the network path, token theft; class 1), accepted by the user for the lab (2026-11-27): no TLS at
+    the edge, so tokens travel in clear. Production: terminate TLS at the gateway.
+  - F4 (anyone who reads the repo and reaches the gateway, forged tokens and webhooks; class 6), accepted by the user
+    for the lab (2026-11-27): `docker-compose.yml` carries lab-only defaults for `WR_SECRET`, `PAYMENT_WEBHOOK_SECRET`
+    and `POSTGRES_PASSWORD`, so a token for any user can be signed; since F5 the gateway is reached from this machine
+    only. Anything but the lab sets them in `.env`.
+  - F8 (an admitted user, fairness; class 1), accepted by the user (2026-11-27), as the spec's status rule has it: a
+    24 h queue token lets an admitted user mint fresh 5 min access tokens all day (noted in M2). Production: stop
+    issuing a new access token while one is still valid.
+  - F3 (only a compromised service, oversell or a corrupted record; class 5), open for production, by the user's
+    decision (2026-11-27): Redis, Kafka and Postgres take any client on the Compose network (no Redis AUTH, Kafka
+    PLAINTEXT without ACLs). A compromised container could change stock or forge events. Production: authentication
+    and ACLs on each, separate networks.
+  - F10 (whoever controls an image tag upstream, code running in a container; class 8), open, by the user's decision
+    (2026-11-27): images are pinned by tag, not digest, so a re-tagged image would be pulled unnoticed. Fix: pin by
+    digest; test: a static check that every `image:` carries `@sha256:`.
+  - F9 (no attacker of its own: any of the above goes unnoticed for longer; class 10), open for M8, by the user's
+    decision (2026-11-27): no alerts yet on bursts of 401 or 429 or on DLQ messages, and no trace id across services
+    and Kafka headers. Fix and test in M8 (alert rules, a trace id asserted across a reserve).
+
 ## Open items
 
-- Static Compose test (only the gateway publishes a port; every service has a healthcheck and a memory limit):
-  add in M6, when the gateway exists.
+- Security audit (end of M6): F3, F9 and F10 are open, F2, F4, F6 and F8 accepted for the lab (see the audit above);
+  dependency-check runs in the M8 audit. M7's single-IP load test must raise `GATEWAY_RATE_*`.
 - ArchUnit layer test: in all three services (since M2, M3, M4).
 - Service health: `waiting-room` and `sale-api` cover Redis (M2, M3); `order-service` covers Redis and Postgres
   (M4, M5). Kafka has no Spring Boot health indicator, and sale-api stays healthy without Kafka on purpose (events

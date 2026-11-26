@@ -1,0 +1,146 @@
+# The edge (SPEC.md, M6). The image's entrypoint fills ${GATEWAY_RATE_*} from the environment and writes this file to
+# /etc/nginx/conf.d/default.conf; nginx's own $variables are left alone. Everything here is inside the http block.
+
+# Docker's DNS, re-asked every 10 s, so replicas scaled up or replaced are reached without a restart.
+resolver 127.0.0.11 valid=10s ipv6=off;
+
+# Per-IP rate limits (SPEC.md, N3): the defaults suit real users; the single-IP load test (M7) raises them. The bursts
+# below are fixed: they shape a limit (how many requests over the rate pass at once) rather than set it, and with a
+# raised rate they stop mattering.
+limit_req_zone $binary_remote_addr zone=queue:10m rate=${GATEWAY_RATE_QUEUE};
+limit_req_zone $binary_remote_addr zone=reserve:10m rate=${GATEWAY_RATE_RESERVE};
+limit_req_zone $binary_remote_addr zone=sale:10m rate=${GATEWAY_RATE_SALE};
+limit_req_status 429;
+
+# GET /sale is served from here for 1 s (Invariant 7), counted in whole seconds, so an entry serves for up to 2 s:
+# most traffic never reaches sale-api.
+proxy_cache_path /tmp/nginx-cache levels=1 keys_zone=sale_view:1m max_size=10m inactive=10s use_temp_path=off;
+
+# Named like the services: a location with its own proxy_set_header lines inherits none from the server, and then
+# nginx sends the upstream's name as Host, which must be a valid hostname (Tomcat rejects an underscore).
+upstream waiting-room {
+  zone waiting-room 64k;
+  server waiting-room:8081 resolve;
+  keepalive 32;
+}
+
+upstream sale-api {
+  zone sale-api 64k;
+  server sale-api:8082 resolve;
+  keepalive 32;
+}
+
+# The access log also records whether GET /sale came from the cache, and a stale view served while sale-api was down.
+log_format edge '$remote_addr [$time_local] "$request" $status $body_bytes_sent $request_time cache=$upstream_cache_status';
+
+server {
+  listen 8080;
+  access_log /var/log/nginx/access.log edge;
+  server_tokens off;
+
+  # Small requests only, and no slow clients holding connections (docs/SECURITY.md, class 3).
+  client_max_body_size 1k;
+  client_header_timeout 5s;
+  client_body_timeout 5s;
+  send_timeout 10s;
+  keepalive_timeout 15s;
+
+  proxy_http_version 1.1;
+  proxy_set_header Connection "";
+  proxy_set_header Host $host;
+  proxy_set_header X-Real-IP $remote_addr;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  proxy_connect_timeout 2s;
+  proxy_send_timeout 5s;
+  proxy_read_timeout 10s;
+
+  include /etc/nginx/snippets/security-headers.conf;
+
+  # Errors nginx itself makes, in the services' shape {"error": code}. An error a service answers passes through as is.
+  error_page 401 = @invalid_token;
+  error_page 429 = @rate_limited;
+  error_page 404 = @not_found;
+  error_page 500 502 503 504 = @unavailable;
+
+  location = /healthz {
+    access_log off;
+    default_type text/plain;
+    return 200 "ok\n";
+  }
+
+  # The sale page: static files only.
+  location / {
+    root /usr/share/nginx/html;
+    index index.html;
+    try_files $uri $uri/ =404;
+    add_header Content-Security-Policy "default-src 'self'; connect-src 'self'; frame-ancestors 'none'" always;
+    include /etc/nginx/snippets/security-headers.conf;
+  }
+
+  location /queue/ {
+    limit_req zone=queue burst=20 nodelay;
+    proxy_pass http://waiting-room;
+  }
+
+  location = /sale {
+    limit_req zone=sale burst=40 nodelay;
+    proxy_cache sale_view;
+    proxy_cache_key $uri; # not the query string: ?x=1, ?x=2... would each miss and reach sale-api
+    proxy_cache_valid 200 1s;
+    proxy_cache_lock on;                           # one request to sale-api per expiry, however many wait
+    # sale-api slow or down: the last view, not an error. shortcut: such a stale answer is only logged (cache=STALE in
+    # the access log) and shown in X-Cache; it is counted once the gateway exports metrics (M8).
+    proxy_cache_use_stale updating error timeout;
+    # X-Cache stays public: the load test (M7) measures from it how much traffic the edge absorbs (SPEC.md, N3).
+    add_header X-Cache $upstream_cache_status always;
+    include /etc/nginx/snippets/security-headers.conf;
+    proxy_pass http://sale-api;
+  }
+
+  # Reserve and pay: the access token is checked here first (Invariant 5), and again in the service.
+  location = /sale/reserve {
+    limit_req zone=reserve burst=5 nodelay;
+    auth_request /_verify;
+    proxy_pass http://sale-api;
+  }
+
+  location = /sale/pay {
+    limit_req zone=reserve burst=5 nodelay;
+    auth_request /_verify;
+    proxy_pass http://sale-api;
+  }
+
+  # Not routed: other /sale/ paths, the services' internal endpoints and the payment webhook (SECURITY.md, class 2).
+  location /sale/ { return 404; }
+  location /internal/ { return 404; }
+  location /webhooks/ { return 404; }
+  location /actuator/ { return 404; }
+
+  location = /_verify {
+    internal;
+    proxy_pass http://waiting-room/internal/verify;
+    proxy_method GET; # the subrequest would carry the original POST, which /internal/verify doesn't take
+    proxy_pass_request_body off;
+    # This location's own proxy_set_header lines replace all of the server's: set again what it still needs.
+    proxy_set_header Connection "";                # keep the connection to waiting-room alive
+    proxy_set_header Content-Length "";
+    proxy_set_header Authorization $http_authorization;
+  }
+
+  location @invalid_token {
+    default_type application/json;
+    return 401 '{"error":"invalid_token"}';
+  }
+  location @rate_limited {
+    default_type application/json;
+    return 429 '{"error":"rate_limited"}';
+  }
+  location @not_found {
+    default_type application/json;
+    return 404 '{"error":"not_found"}';
+  }
+  location @unavailable {
+    default_type application/json;
+    return 503 '{"error":"unavailable"}';
+  }
+}

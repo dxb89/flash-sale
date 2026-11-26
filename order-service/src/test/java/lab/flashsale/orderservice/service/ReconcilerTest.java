@@ -7,6 +7,7 @@ import java.math.BigDecimal;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -184,6 +185,9 @@ class ReconcilerTest {
       @Override public void setSaleStock(long saleStock) {
         real.setSaleStock(saleStock);
       }
+      @Override public int pruneProcessedEvents(Instant before) {
+        return real.pruneProcessedEvents(before);
+      }
     };
     var reconciler = new Reconciler(holds, paidMeanwhile, new EventRecorder(paidMeanwhile, meters),
         new Sweeper(holds, events, clock), provider, refunds, clock, SALE_STOCK, meters);
@@ -256,6 +260,9 @@ class ReconcilerTest {
       @Override public void setSaleStock(long saleStock) {
         real.setSaleStock(saleStock);
       }
+      @Override public int pruneProcessedEvents(Instant before) {
+        return real.pruneProcessedEvents(before);
+      }
     };
     var reconciler = new Reconciler(holds, failsOnce, new EventRecorder(failsOnce, meters),
         new Sweeper(holds, events, clock), provider, refunds, clock, SALE_STOCK, meters);
@@ -278,6 +285,21 @@ class ReconcilerTest {
     assertThat(reconciler.reconcile().released()).isEqualTo(1);
     assertThat(redis.opsForValue().get(RedisKeys.STOCK)).isEqualTo("100");
     assertThat(meters.counter(Reconciler.RELEASED).count()).isEqualTo(1);
+  }
+
+  /** F7 (end-of-M6 audit): the dedup record only needs to outlive what Kafka can still redeliver. */
+  @Test
+  void processedEventsOlderThanFifteenDaysArePruned() {
+    UUID old = UUID.randomUUID();
+    UUID recent = UUID.randomUUID();
+    jdbc.sql("INSERT INTO processed_events (event_id, processed_at) VALUES (:id, :at)").param("id", old)
+        .param("at", Timestamp.from(clock.instant().minus(Duration.ofDays(16)))).update();
+    jdbc.sql("INSERT INTO processed_events (event_id, processed_at) VALUES (:id, :at)").param("id", recent)
+        .param("at", Timestamp.from(clock.instant().minus(Duration.ofDays(14)))).update();
+
+    reconciler.reconcile();
+
+    assertThat(jdbc.sql("SELECT event_id FROM processed_events").query(UUID.class).list()).containsExactly(recent);
   }
 
   @Test
