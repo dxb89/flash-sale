@@ -8,7 +8,7 @@
 | M2 Waiting room | done (merged 2026-11-26) | see below |
 | M3 Sale API and the stock gate | done (merged 2026-11-26) | see below |
 | M4 Payment, sweeper and release | done (merged 2026-11-26) | see below |
-| M5 Kafka to Postgres pipeline | check passed, in review | see below |
+| M5 Kafka to Postgres pipeline | done (merged 2026-11-27) | see below |
 | M6 Edge gateway | not started | |
 | M7 Load test and invariants | not started | |
 | M8 Observability and chaos | not started | |
