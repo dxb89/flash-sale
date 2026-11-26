@@ -42,7 +42,33 @@ Non-functional:
 
 Users pass the gateway, wait in the queue, reserve in Redis, and the result flows through Kafka into Postgres.
 
-&#91;embedded content: architecture · 6 services, 1 stock gate\]
+```mermaid
+flowchart LR
+  user(["Browser or k6"])
+
+  subgraph compose["Compose network (only the gateway publishes a port)"]
+    gw["Nginx gateway :8080<br/>static page, 1 s cache on GET /sale,<br/>limit_req, auth_request"]
+    wr["waiting-room x2<br/>join, status, admitter"]
+    sa["sale-api x3<br/>view, reserve, pay entry"]
+    os["order-service x2<br/>payment, sweeper, reconciler,<br/>consumer, mock provider"]
+    redis[("Redis<br/>stock gate and queue state<br/>appendfsync always")]
+    kafka[["Kafka<br/>flash-sale.orders, 12 partitions<br/>+ flash-sale.orders.dlq"]]
+    pg[("Postgres 16<br/>reservation, orders,<br/>processed_events")]
+  end
+
+  user -->|HTTP| gw
+  gw -->|"/queue/*"| wr
+  gw -.->|"auth_request: /internal/verify"| wr
+  gw -->|"/sale, /sale/reserve, /sale/pay"| sa
+  wr <-->|"wr:* (join, admit scripts)"| redis
+  sa <-->|"reserve script, sale:retry"| redis
+  sa -->|"POST /internal/pay"| os
+  os <-->|"pay confirm, release scripts"| redis
+  sa -->|"reservation.created"| kafka
+  os -->|"order.paid, reservation.released"| kafka
+  kafka -->|"group order-writers"| os
+  os -->|"Flyway, idempotent writes"| pg
+```
 
 Only the gateway is exposed. The Order service also reads and writes Redis holds for payment, expiry and reconciliation.
 
