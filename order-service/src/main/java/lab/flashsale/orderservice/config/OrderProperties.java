@@ -9,7 +9,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /** Order service settings, bound from the environment through application.yml. */
 @ConfigurationProperties("order")
-public record OrderProperties(String secret, BigDecimal price, Duration holdTtl, Payment payment) {
+public record OrderProperties(String secret, BigDecimal price, long saleStock, Duration holdTtl,
+    Payment payment) {
 
   /** The mock payment provider: how long a charge takes, how often it fails or goes pending, when webhooks come. */
   public record Payment(Duration delay, double failureRate, double pendingRate, Duration webhookDelay,
@@ -50,6 +51,9 @@ public record OrderProperties(String secret, BigDecimal price, Duration holdTtl,
     if (price == null || price.signum() < 0) {
       throw new IllegalArgumentException("SALE_PRICE must be zero or more");
     }
+    if (saleStock <= 0) {
+      throw new IllegalArgumentException("SALE_STOCK must be positive");
+    }
     if (holdTtl == null || !holdTtl.isPositive()) {
       throw new IllegalArgumentException("HOLD_TTL_S must be positive");
     }
@@ -60,6 +64,7 @@ public record OrderProperties(String secret, BigDecimal price, Duration holdTtl,
 
   @Override
   public String toString() {
-    return "OrderProperties[secret=***, price=" + price + ", holdTtl=" + holdTtl + ", payment=" + payment + "]";
+    return "OrderProperties[secret=***, price=" + price + ", saleStock=" + saleStock + ", holdTtl=" + holdTtl
+        + ", payment=" + payment + "]";
   }
 }

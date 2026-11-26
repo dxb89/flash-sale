@@ -15,6 +15,6 @@ public class RedisServiceConnection {
   @Bean
   @ServiceConnection(name = "redis")
   GenericContainer<?> redis() {
-    return new GenericContainer<>("redis:7.4.12").withExposedPorts(6379);
+    return new GenericContainer<>("redis:7.4.12").withExposedPorts(6379).withStartupAttempts(3);
   }
 }

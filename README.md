@@ -71,7 +71,7 @@ Reached only on the Compose network; the gateway (M6) routes neither path.
 | `POST /internal/pay` with the user's `Authorization: Bearer <accessToken>` (sale-api forwards it) | Verifies the token again; charges the user's hold through the payment provider with the reservation id as idempotency key. 200 `{orderId}`, 202 `{"status":"pending"}`, 410 `expired`, 402 `payment_failed`, 401 `invalid_token` |
 | `POST /webhooks/payment` with `X-Payment-Signature: <hex HMAC-SHA256 of the body>` | The provider's result for a pending charge: `{idempotencyKey, userId, reservationId, status, paymentRef}`. 204 once applied (a repeat changes nothing); 401 `invalid_webhook` for a bad signature or body |
 
-A success marks the hold paid (`sale:paid:{userId}` holds the order id) and publishes `order.paid`. A failure returns the
+A success marks the hold paid (`sale:paid:{userId}` holds the reservation id; the order id is derived from it) and publishes `order.paid`. A failure returns the
 unit and publishes `reservation.released` (`payment_failed`). A success that arrives after the hold ended is refunded
 through the provider and publishes `reservation.released` (`refunded`); the user gets no unit. Every second, each
 replica's sweeper releases expired holds (`reservation.released`, `expired`); the release script lets one replica win
@@ -81,16 +81,38 @@ The lab's payment provider is a mock inside order-service: each charge is decide
 Redis (`mockpay:*`), so every replica sees the same charge. A pending charge settles after `PAYMENT_WEBHOOK_DELAY_MS`
 and the mock posts the signed result to the replica's own webhook, up to three times.
 
+## The record in Postgres
+
+order-service also writes the sale into Postgres (Flyway migrations in `order-service/src/main/resources/db/migration`):
+
+- **Consumer** (group `order-writers`) reads `flash-sale.orders` and applies each event in one transaction: it records
+  the event id in `processed_events` (a redelivery is skipped), then moves the reservation only reserved → paid or
+  reserved → released; anything else is ignored as stale and counted. The offset commits after the transaction.
+  Postgres unreachable: the event is retried until it is back (the backlog waits in Kafka). An event that doesn't
+  decode, or a paid order the backstop rejects: straight to `flash-sale.orders.dlq`. Anything else: three retries, then
+  the DLQ. Every DLQ send is counted.
+- **Backstop:** a trigger rejects a paid order past `sale_stock` (set from `SALE_STOCK` at startup, in
+  `sale_settings`).
+- **Reconciler**, every 30 s on each replica: releases holds expired more than 10 s ago (the sweeper missed them),
+  records holds and payments whose events never arrived (a gap seen on two passes in a row, so an event still in Kafka
+  is not overwritten), marks reserved rows whose hold is gone as released, refunds charges that succeeded with no
+  order and no hold, and measures the stock invariant (from one atomic Redis read) and the Redis/Postgres gap, naming
+  any paid reservation only one side has.
+
+To look at the record: `docker compose exec postgres psql -U flashsale -d flashsale`. To check it matches Redis after
+a run (the M5 Check): `scripts/check-record.sh --events` (exit status 1 on any mismatch; set `SALE_STOCK` if you
+changed it).
+
 ## Configuration
 
 | Variable | Default | Used by |
 | --- | --- | --- |
 | `SERVER_PORT` | 8081 / 8082 / 8083 | each Java service's HTTP port |
-| `POSTGRES_PASSWORD` | `flashsale-lab` | `postgres` (lab only; set it in `.env` to change) |
+| `POSTGRES_PASSWORD` | `flashsale-lab` | `postgres` and `order-service` (lab only; set it in `.env` to change) |
 | `WR_SECRET` | lab-only value in `docker-compose.yml`; none outside Compose | token signing key, at least 32 bytes; a service without it refuses to start |
 | `ADMIT_PER_SEC` | 300 | `waiting-room`: users admitted per admission step (one step a second) |
 | `ACCESS_TTL_S` | 300 | `waiting-room`: access token lifetime, seconds |
-| `SALE_STOCK` | 100 | `sale-api`: units on sale, loaded into `sale:stock` at startup if unset (design target 10,000) |
+| `SALE_STOCK` | 100 | `sale-api`: units on sale, loaded into `sale:stock` at startup if unset (design target 10,000); `order-service`: the paid-orders limit its Postgres backstop enforces |
 | `HOLD_TTL_S` | 600 | `sale-api`: how long a hold lasts, seconds; `order-service`: how long a declined payment is remembered for a repeat pay |
 | `SALE_START_AT` | `1970-01-01T00:00:00Z` (live at once) | `sale-api`: ISO-8601 instant the sale opens; reserves before it get 409 `not_started` |
 | `SALE_ITEM` | `Lab Edition Sneaker` | `sale-api`: item name shown by `GET /sale` |

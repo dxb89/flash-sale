@@ -33,8 +33,6 @@ import org.slf4j.LoggerFactory;
  */
 public final class PaymentService {
 
-  /** Successful payments that came after their hold ended, refunded. */
-  public static final String REFUNDED = "order_service.payments.refunded";
   /** Results that found nothing left to do: a failure for a hold already released, a refund already made. */
   public static final String STALE = "order_service.payments.stale";
 
@@ -42,26 +40,27 @@ public final class PaymentService {
 
   private final HoldStore holds;
   private final PaymentProvider provider;
+  private final Refunds refunds;
   private final EventDelivery events;
   private final TokenSigner signer;
   private final WebhookSignature webhookSignature;
   private final Clock clock;
   private final BigDecimal price;
   private final Duration holdTtl;
-  private final Counter refunded;
   private final Counter stale;
 
-  public PaymentService(HoldStore holds, PaymentProvider provider, EventDelivery events, TokenSigner signer,
-      WebhookSignature webhookSignature, Clock clock, BigDecimal price, Duration holdTtl, MeterRegistry meters) {
+  public PaymentService(HoldStore holds, PaymentProvider provider, Refunds refunds, EventDelivery events,
+      TokenSigner signer, WebhookSignature webhookSignature, Clock clock, BigDecimal price, Duration holdTtl,
+      MeterRegistry meters) {
     this.holds = holds;
     this.provider = provider;
+    this.refunds = refunds;
     this.events = events;
     this.signer = signer;
     this.webhookSignature = webhookSignature;
     this.clock = clock;
     this.price = price;
     this.holdTtl = holdTtl;
-    this.refunded = meters.counter(REFUNDED);
     this.stale = meters.counter(STALE);
   }
 
@@ -82,9 +81,9 @@ public final class PaymentService {
     // between the two reads (a webhook racing this call) is seen as paid, never as no hold at all.
     Optional<Hold> current = holds.hold(userId);
     if (current.isEmpty()) {
-      Optional<UUID> paid = holds.paidOrder(userId);
+      Optional<UUID> paid = holds.paidReservation(userId);
       if (paid.isPresent()) {
-        return new PayOutcome.Paid(paid.get());
+        return new PayOutcome.Paid(Hold.orderIdFor(paid.get()));
       }
       throw holds.paymentFailed(userId) ? new PaymentFailedException() : new HoldExpiredException();
     }
@@ -123,7 +122,7 @@ public final class PaymentService {
    */
   private boolean succeeded(String userId, UUID reservationId, String paymentRef) {
     UUID orderId = Hold.orderIdFor(reservationId);
-    return switch (holds.confirmPaid(userId, reservationId, orderId)) {
+    return switch (holds.confirmPaid(userId, reservationId)) {
       case PAID -> {
         events.publish(SaleEvent.of(userId, reservationId, clock.instant(),
             new EventPayload.OrderPaid(orderId, paymentRef, clock.instant())));
@@ -131,12 +130,7 @@ public final class PaymentService {
       }
       case ALREADY_PAID -> true;
       case HOLD_GONE -> {
-        if (provider.refund(Charge.keyFor(reservationId))) {
-          refunded.increment();
-          LOG.warn("payment for {} came after its hold ended; refunded", reservationId);
-          events.publish(SaleEvent.of(userId, reservationId, clock.instant(),
-              new EventPayload.ReservationReleased(ReleaseReason.REFUNDED)));
-        } else {
+        if (!refunds.refund(userId, reservationId, "the payment came after its hold ended")) {
           stale(reservationId, "a late payment already refunded");
         }
         yield false;

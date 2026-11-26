@@ -30,16 +30,20 @@ public final class Sweeper {
     this.clock = clock;
   }
 
-  /** One pass; returns how many holds this call released. */
+  /** One pass over holds expired by now; returns how many holds this call released. */
   public int sweep() {
-    Instant now = clock.instant();
+    return sweepExpiredBefore(clock.instant());
+  }
+
+  /** One pass over holds that expired before {@code cutoff}; returns how many this call released. */
+  public int sweepExpiredBefore(Instant cutoff) {
     int released = 0;
     for (int batch = 0; batch < MAX_BATCHES; batch++) {
-      List<ExpiredHold> expired = holds.expired(now, BATCH);
+      List<ExpiredHold> expired = holds.expired(cutoff, BATCH);
       for (ExpiredHold hold : expired) {
         if (holds.release(hold.userId(), hold.reservationId())) {
           released++;
-          events.publish(SaleEvent.of(hold.userId(), hold.reservationId(), now,
+          events.publish(SaleEvent.of(hold.userId(), hold.reservationId(), clock.instant(),
               new EventPayload.ReservationReleased(ReleaseReason.EXPIRED)));
         }
       }

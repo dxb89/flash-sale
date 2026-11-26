@@ -9,7 +9,29 @@ spring:
       # Every outbound call has a timeout (docs/SECURITY.md, class 3); Lettuce's own default is 60 s.
       timeout: 1s
       connect-timeout: 1s
+  datasource:
+    # Compose sets SPRING_DATASOURCE_URL to the postgres service.
+    url: jdbc:postgresql://localhost:5432/flashsale
+    username: flashsale
+    password: ${POSTGRES_PASSWORD:flashsale-lab}
+    hikari:
+      # Postgres down must not hang a consumer thread for long (docs/SECURITY.md, class 3).
+      connection-timeout: 2000
+      validation-timeout: 1000
+      connection-init-sql: SET statement_timeout = '5s'
+      data-source-properties:
+        # A paused or unreachable Postgres never answers; the driver gives up on a socket read or connect itself.
+        socketTimeout: 10
+        connectTimeout: 2
   kafka:
+    consumer:
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+    listener:
+      # Commit each record's offset after its listener call returns, that is after its transaction committed.
+      ack-mode: record
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.apache.kafka.common.serialization.StringSerializer
@@ -27,6 +49,8 @@ order:
   secret: ${WR_SECRET:}
   # What the provider charges; the same SALE_PRICE sale-api shows.
   price: ${SALE_PRICE:99.00}
+  # The limit the paid-orders backstop in Postgres enforces.
+  sale-stock: ${SALE_STOCK:100}
   # How long a declined payment is remembered for a repeat pay: as long as a hold lasts.
   hold-ttl: ${HOLD_TTL_S:600}s
   payment:

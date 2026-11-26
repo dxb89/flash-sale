@@ -8,7 +8,7 @@
 | M2 Waiting room | done (merged 2026-11-26) | see below |
 | M3 Sale API and the stock gate | done (merged 2026-11-26) | see below |
 | M4 Payment, sweeper and release | done (merged 2026-11-26) | see below |
-| M5 Kafka to Postgres pipeline | not started | |
+| M5 Kafka to Postgres pipeline | check passed, in review | see below |
 | M6 Edge gateway | not started | |
 | M7 Load test and invariants | not started | |
 | M8 Observability and chaos | not started | |
@@ -113,39 +113,93 @@
   expired, 21 payment_failed); a paid user's repeat pay got the same order id; no warnings, errors or exceptions in
   the order-service logs.
 
+## M5 verification (2026-11-26)
+
+- Check (`scripts/check-record.sh --events`, exit 0; it exits 1 on any mismatch, seen by decrementing `sale:stock` by
+  hand): after a full reserve and pay run, Postgres matched Redis exactly, compared by reservation id sets: the paid
+  reservations equal `sale:paid`, the reserved rows equal `sale:holds`, the orders equal the paid reservations, every
+  `reservation.created` has exactly one row, stock + holds + paid = 100, and `sale:paid-count` equals the paid users.
+  Stack: empty volumes, `--scale sale-api=3 --scale waiting-room=2 --scale order-service=2`, `HOLD_TTL_S=15`, 20%
+  failing and 20% pending payments, driven from a separate container; 100 × 201, 50 × 409; 70 payers 53 × 200, 17 ×
+  402. Right after paying: Redis stock 17, holds 30, paid 53 (`sale:paid-count` 53); Postgres reserved 30, paid 53,
+  orders 53. After the holds expired and two reconciler passes: holds 0 / reserved 0, paid 53; no repairs, no refunds,
+  no drift warnings. DLQ empty, no errors. Warnings: cold-start duplicates only, all skipped by the consumer as
+  already processed: 33 `reservation.created` (sale-api), 8 `order.paid` and 6 `reservation.released` (order-service's
+  first payments and sweeper burst, past the 100 ms wait). Earlier runs also logged a declined payment applied twice
+  (a pay retry and its webhook), counted as stale. A run before the round-2 fixes also showed 4 `reservation.released`
+  cold-start duplicates from order-service's sweeper burst, all skipped. Earlier runs of the same Check, before the
+  review fixes, matched too (50 and 55 paid); one logged a reconciler release ignored as stale, the safe side of
+  reading Postgres first.
+- `./mvnw verify` green: 37 tests in `common`, 48 in `waiting-room`, 68 in `sale-api`, 84 in `order-service`.
+- The prompt's four tests, through the real listener container, Kafka and Postgres (`PipelineTest`): a duplicate
+  delivery is applied once; an out-of-order event is ignored (`EventRecorderTest`, plus every stale move in
+  `TransitionsTest`); a poison message lands in the DLQ and the next event is still recorded; stopping the consumer
+  mid-batch (500 events, polls of 5) and redelivering everything from offset 0 leaves exactly 500 rows and 500
+  processed events. Also: with Postgres paused for 10 s nothing goes to the DLQ and the event is recorded once it is
+  back; a paid order past the sale stock is rejected by the backstop and goes to the DLQ, and the error policy is
+  pinned attempt by attempt (`PipelineErrorHandlerTest`: an undecodable event or an integrity violation on the first
+  attempt, a statement timeout after three retries, Postgres unreachable never); the backstop admits exactly 5 of 20
+  concurrent paid inserts at a sale stock of 5; a paid or released event that comes first creates the row; a user can
+  hold again after a release but cannot be recorded as paying twice.
+- Reconciler (`ReconcilerTest`): records a hold and a payment whose events were lost (the payment with the provider's
+  reference), releases a reserved row whose hold ended, refunds a succeeded charge with no order and no hold (and not
+  one whose hold is live or paid), releases holds the sweeper missed by more than 10 s but not ones just expired,
+  reports invariant drift from one atomic snapshot (0, then -1 after a unit is removed), counts holds it released for
+  the sweeper, goes on with the pass when one repair fails (counted), and logs any paid reservation only one side has;
+  it reads the provider's charges before holds and paid, so a payment landing mid-pass is never refunded (a test lands
+  one exactly between the reads; with the old order it was refunded); repairs only a gap seen on two passes in a row
+  as the same kind of gap (a hold gap last pass does not confirm a payment gap now), so an `order.paid` still in Kafka
+  is not overwritten with a guessed reference and time (tested); and measures the paid gap reading Redis again after
+  Postgres, so a payment recorded mid-pass is no gap (tested). Its deciding is a pure `ReconcilePlan` with its own
+  tests; it looks statuses up in one query per pass.
+- Each of these was broken on purpose and its tests failed: the duplicate check, the backstop, the backstop's advisory
+  lock, released overriding paid, the transient-error rule (once the test's database timeouts were short enough for
+  retries to happen inside the outage; at first they were not, and the mutation survived), the refund guard for live
+  holds, the release of stale reserved rows, the per-repair catch, and the integrity-violation rule (the handler test,
+  not the end-to-end one, catches that).
+- Found on the way: `sale:paid` held the order id, which can't be traced to its reservation (now the reservation id,
+  approved); the reconciler's first pass raced the sweeper and warned about holds it had not missed (now a 10 s
+  grace); a concurrent insert of the same reservation would have been an integrity violation (now `ON CONFLICT DO
+  NOTHING` and a retryable concurrency failure), so integrity violations can go straight to the DLQ; container starts
+  that failed were rootless Docker failing to map a host port (`RootlessKit PortManager.AddPort(): listen tcp4
+  0.0.0.0:33670: bind: address already in use`), here once a dozen test containers were up; the order-service health
+  test now shares `PaymentHttpTest`'s context, three containers fewer, and every test container now gets three start
+  attempts (`withStartupAttempts(3)`); the suite passed after that, though no run has yet shown a retry saving a
+  start.
+
 ## Open items
 
 - Static Compose test (only the gateway publishes a port; every service has a healthcheck and a memory limit):
   add in M6, when the gateway exists.
 - ArchUnit layer test: in all three services (since M2, M3, M4).
-- Service health: `waiting-room` and `sale-api` cover Redis (M2, M3). Kafka has no Spring Boot health indicator,
-  and sale-api stays healthy without Kafka on purpose (events wait in `sale:retry`). `order-service` covers Redis
-  since M4 and gains Postgres health in M5.
+- Service health: `waiting-room` and `sale-api` cover Redis (M2, M3); `order-service` covers Redis and Postgres
+  (M4, M5). Kafka has no Spring Boot health indicator, and sale-api stays healthy without Kafka on purpose (events
+  wait in `sale:retry`). With Postgres down, order-service reports DOWN while payments keep working.
 - Metrics registered in Micrometer but not yet served over HTTP: `waiting_room.admitter.last_completed` (M2);
   `sale_api.retry_republisher.last_completed` and `sale_api.view.stale` (M3); in every producer `events.retried`,
   `.dropped`, `.lost` and `.warmup_failed` (named `sale_api.events.*` in M3, shared since M4);
   `sale_api.pay.unavailable`, `order_service.sweeper.last_completed`,
   `order_service.retry_republisher.last_completed`, `order_service.payments.refunded` and
-  `order_service.payments.stale` (M4). Actuator exposes only `health` until the Prometheus endpoint and the alerts
+  `order_service.payments.stale` (M4); `order_service.events.duplicate`, `.stale`, `.dead_lettered`,
+  `order_service.reconciler.repaired`, `.repair_failed`, `.released`, `.drift`, `.last_completed` and
+  `order_service.invariant.drift` (M5); refunds from payments and the reconciler both count in
+  `order_service.payments.refunded`. Actuator exposes only `health` until the Prometheus endpoint and the alerts
   arrive in M8.
 - Events lost with no retry left (`shortcut:` in `EventDelivery`, counted as `events.lost` where the
   process lives to count it): one popped from `sale:retry` by an instance that crashes before sending it; one whose
   publish fails while Redis is down too; one whose instance dies within the 100 ms it waits for the broker's ack. The
-  reconciler (M5) recreates the record.
+  reconciler recreates the record from Redis within two of its passes, about 60 s (since M5).
 - Publish wait (100 ms) at a cold start: on freshly started sale-api replicas, the first burst of 50 parallel
   reserves had 18 to 50 of 100 sends unconfirmed within 100 ms (warm or fresh broker alike; 50 before the producer
   warm-up at startup was added). Those events went to `sale:retry` as well, so the topic held duplicates: 118 to 150
   events, always exactly 100 distinct `eventId`s, none lost. Tune `PUBLISH_WAIT` in M7 against measured latency.
-- For M5's consumer: a `reservation.created` republished from `sale:retry` can arrive after the same user's
-  `order.paid`, and an event can arrive twice (a late original and its republished copy share an `eventId`). A late
-  payment adds a `reservation.released` (`refunded`) after the sweeper's (`expired`) for the same reservation.
-  Invariant 6 covers all three: dedupe by `eventId`, ignore a stale transition.
+- The consumer handles what the producers can send since M5: a `reservation.created` republished after the same
+  user's `order.paid` (fills the expiry only), the same event twice (skipped by `eventId`), and a
+  `reservation.released` (`refunded`) after the sweeper's (`expired`) (ignored as stale).
 - The mock provider settles pending charges from an in-process timer (`shortcut:` in `MockPaymentProvider`): a pending
   charge whose replica dies first stays pending, its hold expires, and the sweeper returns the unit. A real provider
   settles on its own side.
-- For M5's reconciler: the mock posts a webhook at most three times. If all three fail (say Redis is down, so the
-  endpoint answers 500) and the user doesn't repeat pay before the hold expires, a succeeded charge is never applied
-  or refunded: the sweeper releases the unit and a later pay finds no hold. The reconciler should refund succeeded
-  charges that have no order (`shortcut:` in `MockPaymentProvider`).
+- Since M5 the reconciler refunds a succeeded charge that has no order and no hold (the mock's webhook gave up after
+  three attempts and the hold expired), within 30 s.
 - Redis command and connect timeouts are 1 s in every service (sale-api since M3, waiting-room and order-service
   since M4; Lettuce's default is 60 s).

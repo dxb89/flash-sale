@@ -4,6 +4,8 @@
 # One token key for the services that sign (waiting-room) and verify (sale-api) tokens.
 # Lab-only default; set WR_SECRET in .env for anything else.
 x-wr-secret: &wr-secret ${WR_SECRET:-lab-only-secret-change-me-0123456789abcdef}
+# The sale stock: preloaded by sale-api, enforced by order-service's Postgres backstop.
+x-sale-stock: &sale-stock ${SALE_STOCK:-100}
 # What sale-api shows and order-service charges.
 x-sale-price: &sale-price ${SALE_PRICE:-99.00}
 # How long a hold lasts (sale-api), and a declined payment is remembered (order-service).
@@ -130,7 +132,7 @@ services:
       SPRING_DATA_REDIS_HOST: redis
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       WR_SECRET: *wr-secret
-      SALE_STOCK: ${SALE_STOCK:-100}
+      SALE_STOCK: *sale-stock
       HOLD_TTL_S: *hold-ttl
       SALE_START_AT: ${SALE_START_AT:-1970-01-01T00:00:00Z}
       SALE_ITEM: ${SALE_ITEM:-Lab Edition Sneaker}
@@ -153,7 +155,10 @@ services:
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       WR_SECRET: *wr-secret
       SALE_PRICE: *sale-price
+      SALE_STOCK: *sale-stock
       HOLD_TTL_S: *hold-ttl
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/flashsale
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-flashsale-lab}
       PAYMENT_DELAY_MS: ${PAYMENT_DELAY_MS:-200}
       PAYMENT_FAILURE_RATE: ${PAYMENT_FAILURE_RATE:-0.05}
       PAYMENT_PENDING_RATE: ${PAYMENT_PENDING_RATE:-0.05}

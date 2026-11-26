@@ -34,4 +34,9 @@ The domain words. Use them as written in code, tests and docs.
   gets no unit.
 - **Stock invariant**: `stock + active holds + paid = SALE_STOCK`.
 - **Sweeper**: the order-service job that releases expired holds.
+- **Record**: Postgres's copy of the sale (reservation, orders), written from events; Redis decides, the record
+  follows.
+- **DLQ** (dead-letter queue, `flash-sale.orders.dlq`): events the consumer could not apply and stopped retrying.
+- **Backstop**: the Postgres trigger that rejects a paid order past the sale stock, whatever else failed.
+- **Drift**: a difference between Redis and the record, or a broken stock invariant, as the reconciler measures it.
 - **Reconciler**: the order-service job that compares Redis with Postgres, repairs gaps and checks the stock invariant.

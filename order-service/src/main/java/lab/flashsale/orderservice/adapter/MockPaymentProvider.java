@@ -5,6 +5,9 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -14,10 +17,13 @@ import lab.flashsale.common.RedisKeys;
 import lab.flashsale.orderservice.domain.Charge;
 import lab.flashsale.orderservice.domain.PaymentResult;
 import lab.flashsale.orderservice.domain.PaymentWebhook;
+import lab.flashsale.orderservice.domain.SucceededCharge;
 import lab.flashsale.orderservice.domain.WebhookSignature;
 import lab.flashsale.orderservice.port.PaymentProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.data.redis.core.Cursor;
+import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
 /**
@@ -62,15 +68,15 @@ public final class MockPaymentProvider implements PaymentProvider, AutoCloseable
   public PaymentResult charge(Charge charge) {
     sleep(behaviour.delay());
     String key = RedisKeys.mockCharge(charge.idempotencyKey());
-    String decided = decide();
-    if (Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(key, decided))) {
-      if (decided.startsWith("pending")) {
+    MockCharge decided = decide(charge.userId());
+    if (Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(key, decided.encode()))) {
+      if (decided.status().equals("pending")) {
         timer.schedule(() -> settle(charge, key, decided, 1), behaviour.webhookDelay().toMillis(),
             TimeUnit.MILLISECONDS);
       }
       return result(decided);
     }
-    return result(redis.opsForValue().get(key));
+    return result(MockCharge.parse(redis.opsForValue().get(key)));
   }
 
   /** Stops settling pending charges (the context is closing). */
@@ -80,28 +86,55 @@ public final class MockPaymentProvider implements PaymentProvider, AutoCloseable
   }
 
   @Override
+  public List<SucceededCharge> succeededCharges() {
+    String prefix = RedisKeys.mockCharge("");
+    List<SucceededCharge> charges = new ArrayList<>();
+    try (Cursor<String> keys = redis.scan(ScanOptions.scanOptions().match(prefix + "*").count(1_000).build())) {
+      keys.forEachRemaining(key -> {
+        String idempotencyKey = key.substring(prefix.length());
+        String stored = redis.opsForValue().get(key);
+        if (stored == null || Boolean.TRUE.equals(redis.hasKey(RedisKeys.mockRefund(idempotencyKey)))) {
+          return;
+        }
+        MockCharge charge = MockCharge.parse(stored);
+        if (!charge.status().equals("succeeded")) {
+          return;
+        }
+        if (charge.userId().isEmpty()) {
+          LOG.warn("charge {} has no user (written before M5); not listed", idempotencyKey);
+          return;
+        }
+        charges.add(new SucceededCharge(charge.userId().get(), UUID.fromString(idempotencyKey),
+            charge.paymentRef()));
+      });
+    }
+    return charges;
+  }
+
+  @Override
   public boolean refund(String idempotencyKey) {
     return Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(RedisKeys.mockRefund(idempotencyKey), "refunded"));
   }
 
-  /** {@code status|paymentRef|eventual}: pending charges carry the result they will settle to. */
-  private String decide() {
+  private MockCharge decide(String userId) {
     String ref = "mock-" + UUID.randomUUID();
     double draw = random.getAsDouble();
     if (draw < behaviour.failureRate()) {
-      return "failed|" + ref + "|";
+      return new MockCharge("failed", ref, "", Optional.of(userId));
     }
     if (draw < behaviour.failureRate() + behaviour.pendingRate()) {
-      return "pending|" + ref + "|" + (random.getAsDouble() < behaviour.failureRate() ? "failed" : "succeeded");
+      String eventual = random.getAsDouble() < behaviour.failureRate() ? "failed" : "succeeded";
+      return new MockCharge("pending", ref, eventual, Optional.of(userId));
     }
-    return "succeeded|" + ref + "|";
+    return new MockCharge("succeeded", ref, "", Optional.of(userId));
   }
 
-  private void settle(Charge charge, String key, String pending, int attempt) {
-    String[] parts = pending.split("\\|", -1);
-    boolean succeeded = parts[2].equals("succeeded");
-    redis.opsForValue().set(key, (succeeded ? "succeeded|" : "failed|") + parts[1] + "|");
-    String body = new PaymentWebhook(charge.userId(), charge.reservationId(), succeeded, parts[1]).toJson();
+  private void settle(Charge charge, String key, MockCharge pending, int attempt) {
+    MockCharge settled = pending.settled();
+    redis.opsForValue().set(key, settled.encode());
+    boolean succeeded = settled.status().equals("succeeded");
+    String body = new PaymentWebhook(charge.userId(), charge.reservationId(), succeeded, settled.paymentRef())
+        .toJson();
     try {
       HttpResponse<Void> response = http.send(HttpRequest.newBuilder(webhookUrl.get())
           .timeout(Duration.ofSeconds(5))
@@ -125,13 +158,12 @@ public final class MockPaymentProvider implements PaymentProvider, AutoCloseable
     }
   }
 
-  private static PaymentResult result(String stored) {
-    String[] parts = stored.split("\\|", -1);
-    return switch (parts[0]) {
-      case "succeeded" -> new PaymentResult.Succeeded(parts[1]);
+  private static PaymentResult result(MockCharge stored) {
+    return switch (stored.status()) {
+      case "succeeded" -> new PaymentResult.Succeeded(stored.paymentRef());
       case "failed" -> new PaymentResult.Failed();
       case "pending" -> new PaymentResult.Pending();
-      default -> throw new IllegalStateException("unknown mock charge state " + stored);
+      default -> throw new IllegalStateException("unknown mock charge state " + stored.encode());
     };
   }
 

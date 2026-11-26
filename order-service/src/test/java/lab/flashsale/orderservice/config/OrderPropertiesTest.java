@@ -21,10 +21,14 @@ class OrderPropertiesTest {
 
   static Stream<Arguments> invalid() {
     return Stream.of(
-        Arguments.of("WR_SECRET", (Runnable) () -> new OrderProperties("short", BigDecimal.ONE, TTL, payment())),
-        Arguments.of("SALE_PRICE", (Runnable) () -> new OrderProperties(SECRET, new BigDecimal("-1"), TTL, payment())),
+        Arguments.of("WR_SECRET",
+            (Runnable) () -> new OrderProperties("short", BigDecimal.ONE, 100, TTL, payment())),
+        Arguments.of("SALE_PRICE",
+            (Runnable) () -> new OrderProperties(SECRET, new BigDecimal("-1"), 100, TTL, payment())),
+        Arguments.of("SALE_STOCK",
+            (Runnable) () -> new OrderProperties(SECRET, BigDecimal.ONE, 0, TTL, payment())),
         Arguments.of("HOLD_TTL_S",
-            (Runnable) () -> new OrderProperties(SECRET, BigDecimal.ONE, Duration.ZERO, payment())),
+            (Runnable) () -> new OrderProperties(SECRET, BigDecimal.ONE, 100, Duration.ZERO, payment())),
         Arguments.of("PAYMENT_DELAY_MS",
             (Runnable) () -> new OrderProperties.Payment(Duration.ofMillis(-1), 0, 0, WEBHOOK_DELAY, WEBHOOK)),
         Arguments.of("PAYMENT_FAILURE_RATE",
@@ -45,7 +49,7 @@ class OrderPropertiesTest {
 
   @Test
   void acceptsValidSettingsAndHidesBothSecrets() {
-    var properties = new OrderProperties(SECRET, BigDecimal.ONE, TTL, payment());
+    var properties = new OrderProperties(SECRET, BigDecimal.ONE, 100, TTL, payment());
 
     assertThat(properties.toString()).doesNotContain(SECRET).doesNotContain(WEBHOOK).contains("secret=***",
         "webhookSecret=***");

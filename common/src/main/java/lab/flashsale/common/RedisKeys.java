@@ -16,6 +16,11 @@ public final class RedisKeys {
   public static final String STOCK = "sale:stock";
   /** Sorted set: active holds, {@link HoldMember}s scored by expiry epoch ms. */
   public static final String HOLDS = "sale:holds";
+  /**
+   * Integer: paid users, counted by the pay-confirm script, so stock, holds and paid can be read in one atomic step.
+   * Named outside the sale:paid:* pattern, which the per-user keys use.
+   */
+  public static final String PAID_COUNT = "sale:paid-count";
   /** List: encoded events whose publish failed, waiting to be republished. */
   public static final String RETRY = "sale:retry";
 

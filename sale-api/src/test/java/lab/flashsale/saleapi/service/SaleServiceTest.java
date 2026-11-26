@@ -214,7 +214,7 @@ class SaleServiceTest {
 
   @Test
   void withRedisDownTheViewShowsTheLastKnownStockAndCountsIt() {
-    try (var own = new GenericContainer<>("redis:7.4.12").withExposedPorts(6379)) {
+    try (var own = new GenericContainer<>("redis:7.4.12").withExposedPorts(6379).withStartupAttempts(3)) {
       own.start();
       var client = LettuceClientConfiguration.builder().commandTimeout(Duration.ofMillis(500)).build();
       var factory = new LettuceConnectionFactory(

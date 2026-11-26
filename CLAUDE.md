@@ -67,15 +67,16 @@ purpose and see a test fail, and if none does, first add a test pinning today's 
 4. **One reservation per user, every call safe to retry:** a reserve retried with the same `Idempotency-Key` gets
    its original 201 (`sale:idem:*`, checked inside the reserve script); another reserve gets the existing hold with
    409 `already_reserved`; `sale:paid:{userId}` blocks reserving again; payment calls the provider with an
-   idempotency key per reservation; `reservation.user_id` and `orders.reservation_id` are unique.
+   idempotency key per reservation; Postgres allows one `paid` reservation per user and one order per reservation.
 5. **The user is who the token says:** only `POST /queue/join` reads `X-User-Id`; everything after takes the userId
    from the verified token's `sub`. Reserve and pay check the access token at Nginx (`auth_request`) and again in
    the service through `common`; a request without a valid one is rejected before any Redis call.
 6. **Redis is authoritative during the sale; Postgres is the durable record.** Every consumer is idempotent and
    order-tolerant: one transaction per event inserts into `processed_events` (`ON CONFLICT DO NOTHING`; nothing
    inserted → duplicate, skip), applies only valid transitions (`reserved → paid`, `reserved → released`) and ignores
-   stale ones. Offsets commit after the transaction commits. Three retries with backoff, then the DLQ and a metric.
-   Postgres down → consumers pause; the user flow keeps working.
+   stale ones. Offsets commit after the transaction commits. Postgres unreachable → retried until it is back (the
+   consumer pauses, Kafka holds the backlog, the user flow keeps working); an undecodable event or the backstop →
+   straight to the DLQ; anything else → three retries with backoff, then the DLQ. Every DLQ send is counted.
 7. **Most traffic stops before the stock gate** (N3): Nginx caches `GET /sale` for 1 s and rate limits; once the
    stock gate says sold out, each Sale API instance sets a local sold-out flag for 1 s and answers without running
    the stock gate (a replay still gets its original 201).

@@ -16,12 +16,12 @@ public class StackContainers {
   @Bean
   @ServiceConnection(name = "redis")
   GenericContainer<?> redis() {
-    return new GenericContainer<>("redis:7.4.12").withExposedPorts(6379);
+    return new GenericContainer<>("redis:7.4.12").withExposedPorts(6379).withStartupAttempts(3);
   }
 
   @Bean
   @ServiceConnection
   KafkaContainer kafka() {
-    return new KafkaContainer("apache/kafka:3.9.2");
+    return new KafkaContainer("apache/kafka:3.9.2").withStartupAttempts(3);
   }
 }

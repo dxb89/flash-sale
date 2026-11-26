@@ -12,6 +12,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -28,10 +29,12 @@ import lab.flashsale.common.token.Token;
 import lab.flashsale.common.token.TokenSigner;
 import lab.flashsale.common.token.TokenType;
 import lab.flashsale.orderservice.adapter.MockPaymentProvider;
+import lab.flashsale.orderservice.domain.ActiveHold;
 import lab.flashsale.orderservice.domain.ConfirmResult;
 import lab.flashsale.orderservice.domain.ExpiredHold;
 import lab.flashsale.orderservice.domain.Hold;
 import lab.flashsale.orderservice.domain.PayOutcome;
+import lab.flashsale.orderservice.domain.StockSnapshot;
 import lab.flashsale.orderservice.domain.PaymentWebhook;
 import lab.flashsale.orderservice.domain.WebhookSignature;
 import lab.flashsale.orderservice.port.HoldStore;
@@ -84,7 +87,7 @@ class PaymentServiceTest {
     PayOutcome outcome = payments(0, 0).pay(accessToken(user(1)));
 
     assertThat(outcome).isEqualTo(new PayOutcome.Paid(hold.orderId()));
-    assertThat(redis.opsForValue().get(RedisKeys.paid(user(1)))).isEqualTo(hold.orderId().toString());
+    assertThat(redis.opsForValue().get(RedisKeys.paid(user(1)))).isEqualTo(hold.reservationId().toString());
     assertThat(redis.opsForValue().get(RedisKeys.STOCK)).isEqualTo("99");
     assertThat(redis.opsForZSet().size(RedisKeys.HOLDS)).isZero();
     assertThat(events(user(1), 1)).singleElement().satisfies(e ->
@@ -145,15 +148,15 @@ class PaymentServiceTest {
     Hold hold = reserve(user(1));
     var real = TestRedis.holdStore(redis);
     HoldStore webhookLandsMidRead = new HoldStore() {
-      @Override public Optional<UUID> paidOrder(String userId) {
-        return real.paidOrder(userId);
+      @Override public Optional<UUID> paidReservation(String userId) {
+        return real.paidReservation(userId);
       }
       @Override public Optional<Hold> hold(String userId) {
-        real.confirmPaid(userId, hold.reservationId(), hold.orderId()); // the webhook pays the hold right now
+        real.confirmPaid(userId, hold.reservationId()); // the webhook pays the hold right now
         return real.hold(userId);
       }
-      @Override public ConfirmResult confirmPaid(String userId, UUID reservationId, UUID orderId) {
-        return real.confirmPaid(userId, reservationId, orderId);
+      @Override public ConfirmResult confirmPaid(String userId, UUID reservationId) {
+        return real.confirmPaid(userId, reservationId);
       }
       @Override public void recordFailure(String userId, UUID reservationId, Duration ttl) {
         real.recordFailure(userId, reservationId, ttl);
@@ -166,6 +169,15 @@ class PaymentServiceTest {
       }
       @Override public List<ExpiredHold> expired(Instant now, int limit) {
         return real.expired(now, limit);
+      }
+      @Override public List<ActiveHold> activeHolds() {
+        return real.activeHolds();
+      }
+      @Override public Map<String, UUID> paidReservations() {
+        return real.paidReservations();
+      }
+      @Override public StockSnapshot snapshot() {
+        return real.snapshot();
       }
     };
 
@@ -264,7 +276,7 @@ class PaymentServiceTest {
     assertThat(redis.hasKey(RedisKeys.mockRefund(hold.reservationId().toString()))).isTrue();
     assertThat(redis.hasKey(RedisKeys.paid(user(1)))).isFalse();
     assertThat(redis.opsForValue().get(RedisKeys.STOCK)).isEqualTo("100");
-    assertThat(meters.counter(PaymentService.REFUNDED).count()).isEqualTo(1);
+    assertThat(meters.counter(Refunds.REFUNDED).count()).isEqualTo(1);
     assertThat(events(user(1), 2)).extracting(SaleEvent::payload).containsExactly(
         new EventPayload.ReservationReleased(ReleaseReason.EXPIRED),
         new EventPayload.ReservationReleased(ReleaseReason.REFUNDED));
@@ -339,7 +351,8 @@ class PaymentServiceTest {
         new MockPaymentProvider.Behaviour(Duration.ZERO, failureRate, pendingRate, Duration.ofHours(1)),
         () -> 0.5, webhookSignature, () -> URI.create("http://localhost:1/webhooks/payment"),
         HttpClient.newHttpClient(), timer);
-    return new PaymentService(holds, provider, events, signer, webhookSignature, clock,
+    return new PaymentService(holds, provider, new Refunds(provider, events, clock, meters), events, signer,
+        webhookSignature, clock,
         new BigDecimal("99.00"), declineMemory, meters);
   }
 

@@ -2,6 +2,7 @@ package lab.flashsale.orderservice.support;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import lab.flashsale.common.RedisKeys;
 import lab.flashsale.common.redis.LuaScripts;
@@ -17,7 +18,7 @@ import org.testcontainers.containers.GenericContainer;
 public final class TestRedis {
 
   public static final GenericContainer<?> CONTAINER =
-      new GenericContainer<>("redis:7.4.12").withExposedPorts(6379);
+      new GenericContainer<>("redis:7.4.12").withExposedPorts(6379).withStartupAttempts(3);
 
   static {
     CONTAINER.start();
@@ -37,7 +38,8 @@ public final class TestRedis {
   /** A store with the same scripts {@code OrderConfig} loads. */
   public static RedisHoldStore holdStore(StringRedisTemplate redis) {
     return new RedisHoldStore(redis, LuaScripts.load(new ClassPathResource("lua/release.lua"), Long.class),
-        LuaScripts.load(new ClassPathResource("lua/pay_confirm.lua"), Long.class));
+        LuaScripts.load(new ClassPathResource("lua/pay_confirm.lua"), Long.class),
+        LuaScripts.load(new ClassPathResource("lua/snapshot.lua"), List.class));
   }
 
   /**
@@ -58,7 +60,7 @@ public final class TestRedis {
   public static long stockPlusHoldsPlusPaid(StringRedisTemplate redis) {
     long stock = Long.parseLong(redis.opsForValue().get(RedisKeys.STOCK));
     long holds = redis.opsForZSet().size(RedisKeys.HOLDS);
-    long paid = redis.keys("sale:paid:*").size();
+    long paid = redis.keys(RedisKeys.paid("") + "*").size(); // the per-user keys, independent of the paid counter
     return stock + holds + paid;
   }
 

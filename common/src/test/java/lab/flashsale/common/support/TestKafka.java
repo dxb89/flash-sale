@@ -22,7 +22,7 @@ import org.testcontainers.kafka.KafkaContainer;
 /** One real Kafka for the whole test run (the image the stack runs), started on first use. */
 public final class TestKafka {
 
-  public static final KafkaContainer CONTAINER = new KafkaContainer("apache/kafka:3.9.2");
+  public static final KafkaContainer CONTAINER = new KafkaContainer("apache/kafka:3.9.2").withStartupAttempts(3);
 
   static {
     CONTAINER.start();

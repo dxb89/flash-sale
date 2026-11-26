@@ -12,7 +12,7 @@ import org.testcontainers.containers.GenericContainer;
 public final class TestRedis {
 
   public static final GenericContainer<?> CONTAINER =
-      new GenericContainer<>("redis:7.4.12").withExposedPorts(6379);
+      new GenericContainer<>("redis:7.4.12").withExposedPorts(6379).withStartupAttempts(3);
 
   static {
     CONTAINER.start();

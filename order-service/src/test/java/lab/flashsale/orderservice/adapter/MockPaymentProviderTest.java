@@ -67,6 +67,24 @@ class MockPaymentProviderTest {
   }
 
   @Test
+  void succeededChargesListsOnlyChargesThatSucceededAndWereNotRefunded() {
+    var succeeds = provider(0.0, 0.0, () -> 0.9);
+    var fails = provider(1.0, 0.0, () -> 0.1);
+    Charge refunded = new Charge("user-2", UUID.randomUUID(), BigDecimal.ONE);
+    Charge declined = new Charge("user-3", UUID.randomUUID(), BigDecimal.ONE);
+    succeeds.charge(charge);
+    succeeds.charge(refunded);
+    succeeds.refund(refunded.idempotencyKey());
+    fails.charge(declined);
+
+    assertThat(succeeds.succeededCharges()).singleElement().satisfies(listed -> {
+      assertThat(listed.reservationId()).isEqualTo(charge.reservationId());
+      assertThat(listed.userId()).isEqualTo("user-1");
+      assertThat(listed.paymentRef()).startsWith("mock-");
+    });
+  }
+
+  @Test
   void aRefundHappensOncePerKey() {
     var provider = provider(0.0, 0.0, () -> 0.9);
     provider.charge(charge);

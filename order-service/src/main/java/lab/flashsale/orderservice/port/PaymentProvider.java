@@ -1,7 +1,9 @@
 package lab.flashsale.orderservice.port;
 
+import java.util.List;
 import lab.flashsale.orderservice.domain.Charge;
 import lab.flashsale.orderservice.domain.PaymentResult;
+import lab.flashsale.orderservice.domain.SucceededCharge;
 
 /**
  * A payment provider, as a real one (Stripe and the like) behaves: idempotent by key, may answer pending and send the
@@ -14,4 +16,7 @@ public interface PaymentProvider {
 
   /** Refunds the charge with this key; true when this call refunded it, false when it already was. */
   boolean refund(String idempotencyKey);
+
+  /** Every charge that succeeded and was not refunded, as a real provider's "list charges" gives them. */
+  List<SucceededCharge> succeededCharges();
 }

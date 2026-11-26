@@ -33,9 +33,9 @@ import org.springframework.data.redis.core.StringRedisTemplate;
     "order.payment.delay=0ms", "order.payment.failure-rate=0", "order.payment.pending-rate=1",
     "order.payment.webhook-delay=200ms"})
 @Import(StackContainers.class)
-class PaymentHttpTest {
+public class PaymentHttpTest {
 
-  static final String SECRET = "test-secret-0123456789abcdef-0123";
+  public static final String SECRET = "test-secret-0123456789abcdef-0123";
 
   private final HttpClient http = HttpClient.newHttpClient();
   private final TokenSigner signer = new TokenSigner(SECRET.getBytes(StandardCharsets.UTF_8));

@@ -150,7 +150,8 @@ Redis keys:
 | `sale:stock` | integer | Units left. Preloaded to 10,000 at startup |
 | `sale:hold:{userId}` | string with TTL | The reservationId. Its existence means the user holds a unit |
 | `sale:holds` | sorted set | reservationId and userId scored by expiry epoch ms, used by the sweeper |
-| `sale:paid:{userId}` | string | The order id, set once paid, so a user cannot reserve again and a repeated pay gets the same order |
+| `sale:paid:{userId}` | string | The reservation id, set once paid (the order id is derived from it), so a user cannot reserve again, a repeated pay gets the same order, and the reconciler can rebuild a lost paid order |
+| `sale:paid-count` | integer | Paid users, counted by the pay-confirm script, so stock, active holds and paid can be read in one atomic step |
 | `sale:payfail:{userId}` | string with TTL | The reservation id of the user's last declined payment, kept for `HOLD_TTL_S`, so a repeat pay answers `payment_failed` |
 | `mockpay:charge:{key}`, `mockpay:refund:{key}` | string | Lab only: the mock payment provider's charge and refund per idempotency key, shared by every order-service replica |
 | `sale:idem:{userId}:{idempotencyKey}` | string with TTL | `reservationId:expiresAtMs` of the reserve this key created; lives as long as the hold |
@@ -192,17 +193,19 @@ The sorted-set removal is the gate: a unit returns to stock only if the member w
 
 A member still in the set always holds a unit, so once the `ZREM` succeeds the unit goes back; the hold key is deleted only if it is this reservation's. (After a hold key expires by TTL, the user may reserve again before the sweeper runs; that newer hold stays, and the old unit still returns.)
 
-Pay confirm script (KEYS: `sale:hold:{userId}`, `sale:holds`, `sale:paid:{userId}`; ARGV: reservationId, userId, orderId): if `sale:paid:{userId}` already holds this order id, return 2 (a repeat). If the hold matches and its `ZREM` succeeds, delete it, set `sale:paid:{userId}` to the order id, and return 1; otherwise return 0 (the hold ended: refund). It never touches stock, and its `ZREM` is the same gate as the release script's, so a payment and a release of one hold never both win.
+Pay confirm script (KEYS: `sale:hold:{userId}`, `sale:holds`, `sale:paid:{userId}`, `sale:paid-count`; ARGV: reservationId, userId): if `sale:paid:{userId}` already holds this reservation id, return 2 (a repeat). If the hold matches and its `ZREM` succeeds, delete it, set `sale:paid:{userId}` to the reservation id, `INCR` `sale:paid-count`, and return 1; otherwise return 0 (the hold ended: refund). It never touches stock, and its `ZREM` is the same gate as the release script's, so a payment and a release of one hold never both win.
 
 Postgres tables (Flyway `V1__init.sql`):
 
 | Table | Columns |
 | --- | --- |
-| `reservation` | `id uuid PK, user_id text UNIQUE, status text, expires_at timestamptz, version int` |
+| `reservation` | `id uuid PK, user_id text, status text, expires_at timestamptz, version int`; one `paid` row per user (a partial unique index), since a user may reserve again after a release |
 | `orders` | `id uuid PK, reservation_id uuid UNIQUE, status text, payment_ref text, paid_at timestamptz` |
 | `processed_events` | `event_id uuid PK, processed_at timestamptz` |
 
-A final backstop: a check or trigger that rejects inserting a paid order when 10,000 are already paid.
+| `sale_settings` | `name text PK, value bigint`: `sale_stock`, written by order-service from `SALE_STOCK` at startup |
+
+A final backstop: a trigger rejects inserting a paid order when `sale_stock` (10,000 at the design target) are already paid. It takes an advisory lock first, so concurrent inserts cannot both pass.
 
 ## Kafka event pipeline to Orders DB
 
@@ -220,13 +223,14 @@ Consuming (order-service):
 
 - Consumer group `order-writers`. Commit offsets only after the DB transaction commits.
 - One transaction per event: insert into `processed_events` with `ON CONFLICT DO NOTHING`; if nothing was inserted, skip it as a duplicate. Otherwise upsert `reservation` or `orders`, applying only valid transitions (`reserved to paid`, `reserved to released`) and ignoring stale updates.
-- Retry a failing event 3 times with backoff, then send it to the DLQ and increment a metric.
+- Errors split by kind. Transient (Postgres unreachable): retried with backoff until it is back. Permanent (an event that does not decode, the backstop): straight to the DLQ. Anything else: 3 retries with backoff, then the DLQ. Every DLQ send increments a metric.
 - If Postgres is down, consumers pause and Kafka holds the backlog. The user-facing flow keeps working because Redis is authoritative during the sale.
 
 Reconciler (scheduled, every 30 seconds in the lab):
 
 - Compare Redis holds and stock against Postgres `reservation` and `orders`. Create missing rows, release stale holds, and log any drift.
-- Check the invariant `stock + active holds + paid orders = 10,000`. Alert and expose a metric if it breaks.
+- Refund charges that succeeded at the provider but have neither a paid order nor a live hold (every webhook attempt failed and the hold expired), publishing `reservation.released` (`refunded`).
+- Check the invariant `stock + active holds + paid orders = 10,000`, reading the three from Redis in one atomic step (a read-only script over `sale:stock`, `sale:holds` and `sale:paid-count`), so a reserve or payment in flight is never counted half. Alert and expose a metric if it breaks. Compare the paid reservations in Postgres with Redis separately, and log any reservation only one side has.
 
 ## Docker Compose spec
 

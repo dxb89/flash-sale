@@ -49,7 +49,7 @@ class EventDeliveryTest {
    */
   @Test
   void anUnconfirmedPublishIsInTheRetryListBeforePublishReturns() throws Exception {
-    try (var kafka = new KafkaContainer("apache/kafka:3.9.2")) {
+    try (var kafka = new KafkaContainer("apache/kafka:3.9.2").withStartupAttempts(3)) {
       kafka.start();
       var delivery = new EventDelivery(new KafkaEventSink(TestKafka.newTemplate(kafka.getBootstrapServers(), 1000)),
           retryList, meters);

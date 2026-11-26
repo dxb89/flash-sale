@@ -9,6 +9,7 @@ import lab.flashsale.common.RedisKeys;
 import lab.flashsale.orderservice.domain.ConfirmResult;
 import lab.flashsale.orderservice.domain.ExpiredHold;
 import lab.flashsale.orderservice.domain.Hold;
+import lab.flashsale.orderservice.domain.StockSnapshot;
 import lab.flashsale.orderservice.support.TestRedis;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -87,19 +88,31 @@ class RedisHoldStoreTest {
   void payingMarksTheHoldPaidOnceWithoutTouchingStock() {
     TestRedis.reserve(redis, "user-1", id, NOW, EXPIRES);
 
-    assertThat(store.confirmPaid("user-1", id, hold.orderId())).isEqualTo(ConfirmResult.PAID);
-    assertThat(store.confirmPaid("user-1", id, hold.orderId())).isEqualTo(ConfirmResult.ALREADY_PAID);
+    assertThat(store.confirmPaid("user-1", id)).isEqualTo(ConfirmResult.PAID);
+    assertThat(store.confirmPaid("user-1", id)).isEqualTo(ConfirmResult.ALREADY_PAID);
 
     assertThat(redis.opsForValue().get(RedisKeys.STOCK)).isEqualTo("9");
-    assertThat(store.paidOrder("user-1")).contains(hold.orderId());
+    assertThat(store.paidReservation("user-1")).contains(id);
     assertThat(store.hold("user-1")).isEmpty();
     assertThat(redis.opsForZSet().size(RedisKeys.HOLDS)).isZero();
   }
 
   @Test
+  void aPaymentIsCountedOnceAndTheSnapshotReadsStockHoldsAndPaidTogether() {
+    TestRedis.reserve(redis, "user-1", id, NOW, EXPIRES);
+    TestRedis.reserve(redis, "user-2", UUID.randomUUID(), NOW, EXPIRES);
+
+    store.confirmPaid("user-1", id);
+    store.confirmPaid("user-1", id); // a repeat counts nothing
+
+    assertThat(redis.opsForValue().get(RedisKeys.PAID_COUNT)).isEqualTo("1");
+    assertThat(store.snapshot()).isEqualTo(new StockSnapshot(8, 1, 1));
+  }
+
+  @Test
   void aReleaseAfterPaymentChangesNothing() {
     TestRedis.reserve(redis, "user-1", id, NOW, EXPIRES);
-    store.confirmPaid("user-1", id, hold.orderId());
+    store.confirmPaid("user-1", id);
 
     assertThat(store.release("user-1", id)).isFalse();
     assertThat(redis.opsForValue().get(RedisKeys.STOCK)).isEqualTo("9");
@@ -110,8 +123,8 @@ class RedisHoldStoreTest {
     TestRedis.reserve(redis, "user-1", id, NOW, EXPIRES);
     store.release("user-1", id);
 
-    assertThat(store.confirmPaid("user-1", id, hold.orderId())).isEqualTo(ConfirmResult.HOLD_GONE);
-    assertThat(store.paidOrder("user-1")).isEmpty();
+    assertThat(store.confirmPaid("user-1", id)).isEqualTo(ConfirmResult.HOLD_GONE);
+    assertThat(store.paidReservation("user-1")).isEmpty();
   }
 
   @Test
