@@ -40,6 +40,27 @@ Users are identified by an `X-User-Id` header (1 to 64 letters, digits, `-`, `_`
 | `GET /queue/status` with `Authorization: Bearer <token>` | `{state: "waiting", ahead, etaSeconds}` (`ahead`: users still waiting in front of you) or `{state: "admitted", accessToken, expiresAt}`; 401 for a bad token |
 | `GET /internal/verify` with `Authorization: Bearer <accessToken>` | 200, or 401 (for the gateway's `auth_request`) |
 
+## Sale API
+
+Reserve takes the user from the access token's `sub`; an `X-User-Id` header is ignored.
+
+| Call | Answer |
+| --- | --- |
+| `GET /sale` | `{item, price, currency, status, stock}`: `status` is `upcoming`, `live` or `sold_out`, `stock` is approximate; `Cache-Control: public, max-age=1` |
+| `POST /sale/reserve` with `Authorization: Bearer <accessToken>` and `Idempotency-Key` | 201 `{reservationId, expiresAt}`; the same key again gets the same 201. 409 `{"error":"already_reserved"}` with the existing `reservationId` and `expiresAt` when known; 409 `sold_out`; 409 `not_started` before `SALE_START_AT`; 400 `invalid_idempotency_key` (missing, or not 1 to 64 letters, digits, `-`, `_`); 401 `invalid_token` |
+
+Each reserve publishes `reservation.created` to `flash-sale.orders` and waits up to 100 ms for the broker's ack; an
+event that fails or isn't confirmed by then waits in the Redis list `sale:retry`, and each instance republishes from it
+every second (a late original and its republished copy share an `eventId`, so consumers drop one). With Redis down,
+`GET /sale` shows the last stock it read. After the stock gate says sold out, an instance
+answers `sold_out` itself for 1 s without running the stock gate (a retry of a winning reserve still gets its original
+201, and a user who holds or paid gets `already_reserved`), then asks the gate again, so units returned by expired holds are sold again.
+
+On startup each instance sets `sale:stock` to `SALE_STOCK` only if it is unset, so a restart mid-sale keeps the stock;
+it logs a warning when it keeps one. Redis keeps its data in a volume, so `docker compose up --build` after a run still
+has that run's stock. To start a new sale, flush Redis (`docker compose exec redis redis-cli FLUSHALL`) and restart
+`sale-api`, or start from empty volumes with `docker compose down -v`.
+
 ## Configuration
 
 | Variable | Default | Used by |
@@ -49,3 +70,8 @@ Users are identified by an `X-User-Id` header (1 to 64 letters, digits, `-`, `_`
 | `WR_SECRET` | lab-only value in `docker-compose.yml`; none outside Compose | token signing key, at least 32 bytes; a service without it refuses to start |
 | `ADMIT_PER_SEC` | 300 | `waiting-room`: users admitted per admission step (one step a second) |
 | `ACCESS_TTL_S` | 300 | `waiting-room`: access token lifetime, seconds |
+| `SALE_STOCK` | 100 | `sale-api`: units on sale, loaded into `sale:stock` at startup if unset (design target 10,000) |
+| `HOLD_TTL_S` | 600 | `sale-api`: how long a hold lasts, seconds |
+| `SALE_START_AT` | `1970-01-01T00:00:00Z` (live at once) | `sale-api`: ISO-8601 instant the sale opens; reserves before it get 409 `not_started` |
+| `SALE_ITEM` | `Lab Edition Sneaker` | `sale-api`: item name shown by `GET /sale` |
+| `SALE_PRICE` | `99.00` | `sale-api`: price shown by `GET /sale`, in EUR |

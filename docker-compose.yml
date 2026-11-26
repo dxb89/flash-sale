@@ -1,6 +1,10 @@
 # The whole lab stack. Only the gateway (from M6) publishes a host port; everything else is reached on the
 # compose network, so `docker compose up --scale sale-api=3` works.
 
+# One token key for the services that sign (waiting-room) and verify (sale-api) tokens.
+# Lab-only default; set WR_SECRET in .env for anything else.
+x-wr-secret: &wr-secret ${WR_SECRET:-lab-only-secret-change-me-0123456789abcdef}
+
 x-java-service: &java-service
   restart: unless-stopped
   deploy:
@@ -105,8 +109,7 @@ services:
     environment:
       SERVER_PORT: 8081
       SPRING_DATA_REDIS_HOST: redis
-      # Lab-only default; set WR_SECRET in .env for anything else. sale-api will share it (M3).
-      WR_SECRET: ${WR_SECRET:-lab-only-secret-change-me-0123456789abcdef}
+      WR_SECRET: *wr-secret
       ADMIT_PER_SEC: ${ADMIT_PER_SEC:-300}
       ACCESS_TTL_S: ${ACCESS_TTL_S:-300}
     depends_on:
@@ -120,6 +123,14 @@ services:
       dockerfile: sale-api/Dockerfile
     environment:
       SERVER_PORT: 8082
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      WR_SECRET: *wr-secret
+      SALE_STOCK: ${SALE_STOCK:-100}
+      HOLD_TTL_S: ${HOLD_TTL_S:-600}
+      SALE_START_AT: ${SALE_START_AT:-1970-01-01T00:00:00Z}
+      SALE_ITEM: ${SALE_ITEM:-Lab Edition Sneaker}
+      SALE_PRICE: ${SALE_PRICE:-99.00}
     depends_on:
       redis:
         condition: service_healthy

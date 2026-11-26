@@ -4,6 +4,27 @@ spring:
   threads:
     virtual:
       enabled: true
-
+  data:
+    redis:
+      # Every outbound call has a timeout (docs/SECURITY.md, class 3); Lettuce's own default is 60 s.
+      timeout: 1s
+      connect-timeout: 1s
+  kafka:
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+        # A reserve must not wait on a down broker: give up on metadata after 1 s and fall back to sale:retry.
+        max.block.ms: 1000
 server:
   port: ${SERVER_PORT:8082}
+sale:
+  # The waiting room's secret: sale-api verifies the access tokens it signs.
+  secret: ${WR_SECRET:}
+  stock: ${SALE_STOCK:100}
+  hold-ttl: ${HOLD_TTL_S:600}s
+  start-at: ${SALE_START_AT:1970-01-01T00:00:00Z}
+  item: ${SALE_ITEM:Lab Edition Sneaker}
+  price: ${SALE_PRICE:99.00}

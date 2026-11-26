@@ -2,6 +2,7 @@ package lab.flashsale.waitingroom.config;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import lab.flashsale.common.redis.LuaScripts;
 import lab.flashsale.common.token.TokenSigner;
 import lab.flashsale.waitingroom.adapter.RedisQueueStore;
 import lab.flashsale.waitingroom.service.QueueService;
@@ -31,12 +32,12 @@ public class WaitingRoomConfig {
 
   @Bean
   RedisScript<Long> joinScript() {
-    return RedisScript.of(new ClassPathResource("lua/join.lua"), Long.class);
+    return LuaScripts.load(new ClassPathResource("lua/join.lua"), Long.class);
   }
 
   @Bean
   RedisScript<Long> admitScript() {
-    return RedisScript.of(new ClassPathResource("lua/admit.lua"), Long.class);
+    return LuaScripts.load(new ClassPathResource("lua/admit.lua"), Long.class);
   }
 
   @Bean

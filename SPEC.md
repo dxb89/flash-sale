@@ -122,8 +122,8 @@ Users are identified by an `X-User-Id` header in the lab, read only by `POST /qu
 | waiting-room | `GET /queue/status` (Bearer queue token) | If `position <= admitted`: returns `admitted` plus a 5 minute access token. Else `waiting`, with `ahead` and an ETA. The admitted cursor is cached 200 ms per instance. |
 | waiting-room | `GET /internal/verify` | Used by Nginx `auth_request`. 200 if the Bearer access token is valid, else 401. |
 | waiting-room | admitter (scheduled) | Every 250 ms each instance tries `SET wr:tick NX PX 900`. The winner advances `wr:admitted` by `ADMIT_PER_SEC`, capped at the last joined position. |
-| sale-api | `GET /sale` | Item, price, status, approximate stock. Cacheable for 1 s. No auth. |
-| sale-api | `POST /sale/reserve` (access token, `Idempotency-Key` required, else 400) | Runs the reserve Lua script. Returns 201 `{reservationId, expiresAt}`, 409 `sold_out`, or 409 `already_reserved` with the existing `{reservationId, expiresAt}`. A retry with the same `Idempotency-Key` gets the original 201 response again. Publishes `reservation.created` only for a new reservation. |
+| sale-api | `GET /sale` | Returns `{item, price, currency, status, stock}`: status `upcoming`, `live` or `sold_out`, stock approximate. Cacheable for 1 s. No auth. |
+| sale-api | `POST /sale/reserve` (access token, `Idempotency-Key` of 1 to 64 letters, digits, `-` or `_` required, else 400 `invalid_idempotency_key`; before `SALE_START_AT`, 409 `not_started`) | Runs the reserve Lua script. Returns 201 `{reservationId, expiresAt}`, 409 `sold_out`, or 409 `already_reserved` with the existing `{reservationId, expiresAt}`. A retry with the same `Idempotency-Key` gets the original 201 response again. Publishes `reservation.created` only for a new reservation. |
 | sale-api | `POST /sale/pay` (access token) | Forwards to order-service. 200 `{orderId}`, 410 `expired`, 402 `payment_failed`. |
 | order-service | `POST /internal/pay` | Checks the hold, calls the payment provider with an idempotency key, marks paid, deletes the hold. Publishes `order.paid`, or releases the hold on failure. |
 | order-service | `POST /webhooks/payment` | Provider result for ambiguous payments. A success that arrives after the hold was released is refunded through the provider (`refund(idempotencyKey)`); the user gets no unit. Lab uses a mock provider inside order-service with configurable delay and failure rate. |
@@ -133,7 +133,7 @@ Rules that must hold:
 
 - `/sale/reserve` and `/sale/pay` reject any request without a valid access token. Nginx checks it first, and the service checks again.
 - One reservation per user. A second reserve returns the existing one with 409 `already_reserved`.
-- Once stock reaches 0, the Sale API sets a local sold-out flag and rejects without calling Redis.
+- Once the stock gate says sold out, each Sale API instance sets a local sold-out flag for 1 s and rejects without running the stock gate; a user with a claim still gets the script's answer through read-only lookups (a retry with the `Idempotency-Key` of a reserve that won gets its original 201; a user who holds or paid gets `already_reserved`). After the second it asks the gate again, so units returned by expired holds are sold.
 
 ## Data model, Redis keys and Lua scripts
 
@@ -245,7 +245,7 @@ One `docker-compose.yml` runs the whole stack. Each Java service has a multi-sta
 
 Conventions:
 
-- All config comes from environment variables with defaults in `application.yml`. Key variables: `WR_SECRET`, `ADMIT_PER_SEC`, `ACCESS_TTL_S`, `HOLD_TTL_S`, `SALE_STOCK`, `SALE_START_AT`.
+- All config comes from environment variables with defaults in `application.yml`. Key variables: `WR_SECRET`, `ADMIT_PER_SEC`, `ACCESS_TTL_S`, `HOLD_TTL_S`, `SALE_STOCK`, `SALE_START_AT`, `SALE_ITEM`, `SALE_PRICE`.
 - Every service has a healthcheck (Spring Actuator `/actuator/health`) and `depends_on` uses `condition: service_healthy`.
 - Scaling by `docker compose up --scale sale-api=3` must work, so services must not bind fixed host ports (only the gateway publishes 8080).
 - Set memory limits (for example 512 MB per Java service) so lab behavior stays honest. Set `-XX:MaxRAMPercentage=75`.

@@ -15,6 +15,13 @@ The domain words. Use them as written in code, tests and docs.
 - **Admitted user**: one whose queue position is at or below the admitted cursor; holds an access token.
 - **Queue token / access token**: signed tokens (`typ` `queue` or `access`); the access token lets an admitted user
   reserve and pay.
+- **Sold-out flag**: a sale-api instance's local note that the stock gate said sold out; for 1 s it answers
+  `sold_out` without running the gate.
+- **Idempotency key**: the client's `Idempotency-Key` for one reserve, kept with the hold in `sale:idem:*`.
+- **Replay**: a reserve retried with the same idempotency key: it gets the original 201, changes nothing and publishes
+  nothing.
+- **Retry list** (`sale:retry`): events whose publish failed, waiting for the republisher.
+- **Republisher**: the sale-api job that sends events from the retry list every second.
 - **Hold** (reservation): one unit set aside for one user until it expires (`HOLD_TTL_S`) or is paid.
 - **Active holds**: the members of `sale:holds`: holds that are neither paid nor released yet, including one whose key
   has expired but which the sweeper hasn't released.

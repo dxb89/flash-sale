@@ -1,11 +1,11 @@
 package lab.flashsale.waitingroom.support;
 
+import lab.flashsale.common.redis.LuaScripts;
 import lab.flashsale.waitingroom.adapter.RedisQueueStore;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.core.script.RedisScript;
 import org.testcontainers.containers.GenericContainer;
 
 /** One real Redis for the whole test run (the image the stack runs), started on first use. */
@@ -32,8 +32,8 @@ public final class TestRedis {
   /** A store with the same scripts {@code WaitingRoomConfig} loads. */
   public static RedisQueueStore queueStore(StringRedisTemplate redis) {
     return new RedisQueueStore(redis,
-        RedisScript.of(new ClassPathResource("lua/join.lua"), Long.class),
-        RedisScript.of(new ClassPathResource("lua/admit.lua"), Long.class));
+        LuaScripts.load(new ClassPathResource("lua/join.lua"), Long.class),
+        LuaScripts.load(new ClassPathResource("lua/admit.lua"), Long.class));
   }
 
   public static void flush(StringRedisTemplate redis) {

@@ -12,6 +12,16 @@
   <description>Values every service must agree on: token signing, event records, Redis key and topic names.</description>
 
   <dependencies>
+    <!-- LuaScripts: every service loads its Redis scripts the same way. -->
+    <dependency>
+      <groupId>org.springframework.data</groupId>
+      <artifactId>spring-data-redis</artifactId>
+    </dependency>
+    <!-- Event JSON: one codec both producer and consumers use. -->
+    <dependency>
+      <groupId>tools.jackson.core</groupId>
+      <artifactId>jackson-databind</artifactId>
+    </dependency>
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-test</artifactId>

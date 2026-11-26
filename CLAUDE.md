@@ -40,8 +40,10 @@ purpose and see a test fail, and if none does, first add a test pinning today's 
 
 - `common`: the one owner of every value two services must agree on: token signing and verification, event records,
   Redis key names, topic names. Services import these; they never spell a key or topic name themselves.
-- Each service's composition root is its Spring `@Configuration` classes; Lua scripts load through
-  `DefaultRedisScript` beans there.
+- Each service's composition root is its Spring `@Configuration` classes; Lua scripts are beans there, loaded through
+  `LuaScripts.load` in `common` (read once at startup: a script read per call deadlocked virtual threads under load).
+- Values every layer uses (a service returns them, a port speaks them) live in a service's `domain` package, which
+  depends on no layer.
 - `order-service` runs four jobs in one deployable: the Kafka consumer, the sweeper, the reconciler and the mock
   payment provider.
 - `gateway/`: `nginx.conf` and the static sale page.
@@ -52,7 +54,8 @@ purpose and see a test fail, and if none does, first add a test pinning today's 
 
 1. **No oversell:** `sale:stock + active holds + paid = SALE_STOCK` at every moment, and `sale:stock >= 0`. Only the
    three Lua scripts (reserve, release, pay confirm; `SPEC.md`, Data model) touch `sale:stock`, `sale:hold:*`,
-   `sale:holds` and `sale:paid:*`; the check-and-decrement never happens in Java. Postgres has a backstop rejecting a
+   `sale:holds` and `sale:paid:*`; the check-and-decrement never happens in Java. Outside the scripts, only the
+   startup preload writes `sale:stock`, and only if it is unset (`SET NX`). Postgres has a backstop rejecting a
    paid order past `SALE_STOCK`. Redis runs with `appendfsync always`, so a restart cannot lose a reserve and hand
    its unit out twice.
 2. **A unit returns to stock at most once:** the `ZREM` from `sale:holds` is the gate in the release script, so a
@@ -72,8 +75,9 @@ purpose and see a test fail, and if none does, first add a test pinning today's 
    inserted → duplicate, skip), applies only valid transitions (`reserved → paid`, `reserved → released`) and ignores
    stale ones. Offsets commit after the transaction commits. Three retries with backoff, then the DLQ and a metric.
    Postgres down → consumers pause; the user flow keeps working.
-7. **Most traffic stops before the stock gate** (N3): Nginx caches `GET /sale` for 1 s and rate limits; once stock
-   reaches 0, each Sale API instance sets a local sold-out flag and answers without calling Redis.
+7. **Most traffic stops before the stock gate** (N3): Nginx caches `GET /sale` for 1 s and rate limits; once the
+   stock gate says sold out, each Sale API instance sets a local sold-out flag for 1 s and answers without running
+   the stock gate (a replay still gets its original 201).
 8. **Lab numbers are config, never code:** stock, rates and TTLs come from `SALE_STOCK`, `ADMIT_PER_SEC`,
    `HOLD_TTL_S`, `ACCESS_TTL_S`; the design must hold at 10K units and 10M users.
 9. **Test doubles mirror the real adapter's semantics:** the mock payment provider sits behind the same interface a
@@ -145,6 +149,9 @@ the trade-off and your recommendation.** Record the answer under "Rulings".
 - 2026-11-26: the queue token lifetime is a fixed 24 h (`QueueService.QUEUE_TOKEN_TTL`), not an env var: no lab run
   tunes it, and it outlives the longest wait at the design target (10M users at 300 admitted/s, about 9.3 h).
   Invariant 8 covers the numbers the lab tunes.
+- 2026-11-26: a Lua script returning a list is a raw `RedisScript<List>` (Spring names a script's result type by
+  `Class`), confined to its adapter and config bean; the adapter checks each element with `instanceof`. An exception
+  to "no raw types", not a finding.
 
 ## Security
 
