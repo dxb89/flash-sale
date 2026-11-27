@@ -4,9 +4,9 @@
 # Docker's DNS, re-asked every 10 s, so replicas scaled up or replaced are reached without a restart.
 resolver 127.0.0.11 valid=10s ipv6=off;
 
-# Per-IP rate limits (SPEC.md, N3): the defaults suit real users; the single-IP load test (M7) raises them. The bursts
-# below are fixed: they shape a limit (how many requests over the rate pass at once) rather than set it, and with a
-# raised rate they stop mattering.
+# Per-IP rate limits (SPEC.md, N3): GATEWAY_RATE_* the requests per second, GATEWAY_BURST_* how many over that one IP
+# may send at once. nginx counts in milliseconds, so one IP gets at most burst + 1 requests in a millisecond whatever
+# the rate: the single-IP load test (M7) raises both.
 limit_req_zone $binary_remote_addr zone=queue:10m rate=${GATEWAY_RATE_QUEUE};
 limit_req_zone $binary_remote_addr zone=reserve:10m rate=${GATEWAY_RATE_RESERVE};
 limit_req_zone $binary_remote_addr zone=sale:10m rate=${GATEWAY_RATE_SALE};
@@ -35,7 +35,8 @@ log_format edge '$remote_addr [$time_local] "$request" $status $body_bytes_sent 
 
 server {
   listen 8080;
-  access_log /var/log/nginx/access.log edge;
+  # Buffered: a write per request to Docker's log pipe can block a worker, and every connection it serves (M7).
+  access_log /var/log/nginx/access.log edge buffer=64k flush=1s;
   server_tokens off;
 
   # Small requests only, and no slow clients holding connections (docs/SECURITY.md, class 3).
@@ -78,12 +79,12 @@ server {
   }
 
   location /queue/ {
-    limit_req zone=queue burst=20 nodelay;
+    limit_req zone=queue burst=${GATEWAY_BURST_QUEUE} nodelay;
     proxy_pass http://waiting-room;
   }
 
   location = /sale {
-    limit_req zone=sale burst=40 nodelay;
+    limit_req zone=sale burst=${GATEWAY_BURST_SALE} nodelay;
     proxy_cache sale_view;
     proxy_cache_key $uri; # not the query string: ?x=1, ?x=2... would each miss and reach sale-api
     proxy_cache_valid 200 1s;
@@ -99,13 +100,13 @@ server {
 
   # Reserve and pay: the access token is checked here first (Invariant 5), and again in the service.
   location = /sale/reserve {
-    limit_req zone=reserve burst=5 nodelay;
+    limit_req zone=reserve burst=${GATEWAY_BURST_RESERVE} nodelay;
     auth_request /_verify;
     proxy_pass http://sale-api;
   }
 
   location = /sale/pay {
-    limit_req zone=reserve burst=5 nodelay;
+    limit_req zone=reserve burst=${GATEWAY_BURST_RESERVE} nodelay;
     auth_request /_verify;
     proxy_pass http://sale-api;
   }

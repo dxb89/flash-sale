@@ -1,7 +1,7 @@
 # 6. The gateway: unprivileged Nginx, the token checked at the edge, a cache that ignores the query string
 
 Date: 2026-11-27
-Status: Accepted
+Status: Accepted; the fixed bursts corrected by ADR 0007 (they cap one IP per millisecond at any rate)
 
 ## Context
 

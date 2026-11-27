@@ -57,7 +57,7 @@ done
 check "an admitted user reserved and paid through the gateway" "${paid:+paid}" paid
 
 # Rate limiting: 60 joins at once from one IP exceed the default 5 r/s with a burst of 20. Run with the default
-# GATEWAY_RATE_QUEUE: a raised one (the load test's) lets them all through.
+# GATEWAY_RATE_QUEUE and GATEWAY_BURST_QUEUE: the load test's raised ones let them all through.
 limited="$(for i in $(seq 1 60); do curl -s -o /dev/null -w '%{http_code}\n' -X POST -H "X-User-Id: burst-$i" \
   "$base/queue/join" & done; wait)"
 check "a burst from one IP is rate limited (some 429)" "$(echo "$limited" | grep -c 429 | sed 's/^[1-9][0-9]*$/some/')" some

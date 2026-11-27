@@ -189,14 +189,18 @@ services:
       GATEWAY_RATE_QUEUE: ${GATEWAY_RATE_QUEUE:-5r/s}
       GATEWAY_RATE_RESERVE: ${GATEWAY_RATE_RESERVE:-2r/s}
       GATEWAY_RATE_SALE: ${GATEWAY_RATE_SALE:-20r/s}
+      GATEWAY_BURST_QUEUE: ${GATEWAY_BURST_QUEUE:-20}
+      GATEWAY_BURST_RESERVE: ${GATEWAY_BURST_RESERVE:-5}
+      GATEWAY_BURST_SALE: ${GATEWAY_BURST_SALE:-40}
     volumes:
+      - ./gateway/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./gateway/default.conf.template:/etc/nginx/templates/default.conf.template:ro
       - ./gateway/security-headers.conf:/etc/nginx/snippets/security-headers.conf:ro
       - ./gateway/static:/usr/share/nginx/html:ro
     deploy:
       resources:
         limits:
-          memory: 128M
+          memory: 256M # 90 MB at 10,000 users (M7), with room for more
     healthcheck:
       # 127.0.0.1: localhost resolves to IPv6 first, and the gateway listens on IPv4.
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
@@ -207,6 +211,35 @@ services:
       waiting-room:
         condition: service_healthy
       sale-api:
+        condition: service_healthy
+
+  # The load generator (M7), started only by loadtest/run.sh (profile loadtest). It runs on the Compose network,
+  # straight to the gateway: rootless Docker's host port forwarding would add its own latency to every request.
+  k6:
+    image: grafana/k6:2.4.0
+    profiles: ["loadtest"]
+    environment:
+      BASE_URL: http://gateway:8080
+      # Go would size itself to every host core and then be throttled by the 2-CPU limit below, stalling every
+      # request it times by up to a CFS period at a time.
+      GOMAXPROCS: "2"
+      PEAK_VUS: ${PEAK_VUS:-10000}
+      RAMP: ${RAMP:-60s}
+      HOLD: ${HOLD:-120s}
+      WARMUP: ${WARMUP:-45s}
+    volumes:
+      - ./loadtest:/loadtest:ro
+    ulimits:
+      nofile: 65536
+    deploy:
+      resources:
+        limits:
+          # Two of the lab machine's six cores, so the load generator can't starve the stack it measures.
+          cpus: "2"
+          # k6 keeps every sample for the summary's percentiles: about 3 GB at 10,000 users, more while summing up.
+          memory: 8G
+    depends_on:
+      gateway:
         condition: service_healthy
 
 volumes:

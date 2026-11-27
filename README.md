@@ -7,6 +7,7 @@ Java 21, Spring Boot 4.2, Redis, Kafka (KRaft) and Postgres on Docker Compose. `
 
 - Docker with Compose v2.
 - A JDK 21 or newer for local builds and tests. Maven is not needed: `./mvnw` downloads the pinned version.
+- Python 3 for `loadtest/run.sh` (it reads k6's summary).
 
 ## Run
 
@@ -39,15 +40,35 @@ Nginx (`nginxinc/nginx-unprivileged:1.27.5-alpine`, non-root), config in `gatewa
 
 | Path | Goes to | At the edge |
 | --- | --- | --- |
-| `/queue/*` | waiting-room | rate limit `GATEWAY_RATE_QUEUE` per IP (burst 20) |
-| `GET /sale` | sale-api | cached 1 s, counted in whole seconds, so a view can be up to 2 s old (one request to sale-api per expiry, whatever the query string; the last view while sale-api is slow or down, logged as `cache=STALE`), rate limit `GATEWAY_RATE_SALE` (burst 40); `X-Cache` shows nginx's cache status (HIT, MISS, EXPIRED, STALE, UPDATING) |
-| `POST /sale/reserve`, `POST /sale/pay` | sale-api | the access token checked first (`auth_request` to waiting-room's `/internal/verify`; 401 without a valid one), rate limit `GATEWAY_RATE_RESERVE` (burst 5) |
+| `/queue/*` | waiting-room | rate limit `GATEWAY_RATE_QUEUE` per IP (burst `GATEWAY_BURST_QUEUE`) |
+| `GET /sale` | sale-api | cached 1 s, counted in whole seconds, so a view can be up to 2 s old (one request to sale-api per expiry, whatever the query string; the last view while sale-api is slow or down, logged as `cache=STALE`), rate limit `GATEWAY_RATE_SALE` (burst `GATEWAY_BURST_SALE`); `X-Cache` shows nginx's cache status (HIT, MISS, EXPIRED, STALE, UPDATING) |
+| `POST /sale/reserve`, `POST /sale/pay` | sale-api | the access token checked first (`auth_request` to waiting-room's `/internal/verify`; 401 without a valid one), rate limit `GATEWAY_RATE_RESERVE` (burst `GATEWAY_BURST_RESERVE`) |
 | `/internal/*`, `/webhooks/*`, `/actuator/*`, other `/sale/*` | nowhere | 404 |
 
 Over a limit: 429 `{"error":"rate_limited"}`; an upstream or the token check unreachable: 503 `{"error":"unavailable"}`.
 Request bodies are capped at 1 KB (headers keep nginx's default limit), a client gets 5 s to send its request and 10 s
 to read the answer, and the services' own error bodies pass through unchanged. Check it all from the host with
 `scripts/check-gateway.sh` (`GATEWAY_URL` if not on :8080; exit status 1 on any failure).
+
+## Load test
+
+`loadtest/run.sh` runs the M7 load test: a fresh stack from empty volumes (3 sale-api, 2 waiting-room), then the k6
+journey (`loadtest/journey.js`), then the checks. It takes about six minutes and exits 1 if anything fails. Results
+and how to read them: `loadtest/RESULTS.md`; the method: `docs/adr/0007-load-test.md`.
+
+- **The journey:** a 45 s warm-up of users who never touch the stock, then users ramping to 10,000. Each of these
+  joins, then every 1 to 3 s looks at the sale and polls their place; once admitted and the sale is live, they
+  reserve and pay. A user who finds it sold out keeps watching and tries again when a unit comes back.
+- **The limits:** every virtual user shares one IP, so the script raises the gateway's per-IP rates and bursts.
+- **k6:** runs in the Compose service `k6` (profile `loadtest`, 2 cores), straight to the gateway.
+- **The checks:** `loadtest/check-invariants.sh` checks Redis and Postgres: paid never past `SALE_STOCK`, stock never
+  negative, one reservation per user at a time and one order each, and queue order (exact for admission, within the
+  delay of polling for reservation order). `loadtest/edge-latency.sh` checks N5 at the gateway: p99 under 100 ms for
+  `GET /sale` and `GET /queue/status`, under 300 ms for reserve. k6's latency thresholds are reported, as the client's
+  view; its others (no unexpected answer, no negative stock seen) must hold.
+
+Env for the run: `PEAK_VUS` (10000), `RAMP` (60s), `HOLD` (120s), `WARMUP` (45s; `0s` for a cold start). The k6
+output stays in `loadtest/out/`.
 
 ## Waiting room API
 
@@ -142,6 +163,9 @@ changed it).
 | `GATEWAY_RATE_QUEUE` | `5r/s` | `gateway`: `/queue/*` requests per second per IP |
 | `GATEWAY_RATE_RESERVE` | `2r/s` | `gateway`: reserve and pay requests per second per IP |
 | `GATEWAY_RATE_SALE` | `20r/s` | `gateway`: `GET /sale` requests per second per IP (most are served from its 1 s cache) |
+| `GATEWAY_BURST_QUEUE` | 20 | `gateway`: `/queue/*` requests one IP may send over its rate at once (nginx counts per millisecond, so also the most it gets through in one) |
+| `GATEWAY_BURST_RESERVE` | 5 | `gateway`: the same for reserve and pay |
+| `GATEWAY_BURST_SALE` | 40 | `gateway`: the same for `GET /sale` |
 | `ORDER_SERVICE_URL` | `http://order-service:8083` | `sale-api`: where `POST /sale/pay` forwards to |
 | `PAYMENT_DELAY_MS` | 200 | `order-service`: how long each mock charge takes |
 | `PAYMENT_FAILURE_RATE` | 0.05 | `order-service`: share of mock charges declined (0 to 1) |

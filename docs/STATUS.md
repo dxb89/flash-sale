@@ -10,7 +10,7 @@
 | M4 Payment, sweeper and release | done (merged 2026-11-26) | see below |
 | M5 Kafka to Postgres pipeline | done (merged 2026-11-27) | see below |
 | M6 Edge gateway | done (merged 2026-11-27) | see below |
-| M7 Load test and invariants | not started | |
+| M7 Load test and invariants | check passed, in review | see below |
 | M8 Observability and chaos | not started | |
 
 ## M1 verification (2026-11-26)
@@ -260,10 +260,48 @@
     decision (2026-11-27): no alerts yet on bursts of 401 or 429 or on DLQ messages, and no trace id across services
     and Kafka headers. Fix and test in M8 (alert rules, a trace id asserted across a reserve).
 
+## M7 verification (2026-11-27)
+
+- Check, `loadtest/run.sh` from empty volumes (3 sale-api, 2 waiting-room), 10,000 virtual users against 100 units
+  after a 45 s warm-up, on the final code and scripts: exit 0. Every post-run check passed (paid 100 = `SALE_STOCK` in
+  Postgres and Redis, stock 0 and stock + holds + paid = 100, no user with two reservations at once or two orders,
+  positions 1 to 10,300 none skipped, every reservation's user admitted, at most 340 positions out of queue order
+  within a tolerance of 900, Redis and Postgres agree), k6's non-latency thresholds held (no 5xx, 429 or timeout in
+  807,919 requests; no unexpected answer among the 804,031 judged per route, in either scenario; no negative stock
+  seen), and N5 held at the gateway: p99 0 ms for `GET /sale`, 16 ms for status, 72 ms for reserve. N3: 99.84% of the
+  users' requests never reached sale-api. Numbers, peaks, the spread over six runs and the cold start:
+  `loadtest/RESULTS.md`.
+- Decided by the user: the run raises the per-IP rates and bursts (every virtual user shares one IP); k6 runs capped
+  at 2 cores; queue order is checked exactly for admission and within the delay of polling for reservation order; N5
+  is judged by the gateway's own timings, since k6 on 2 cores adds up to a second to what it measures (at the gateway
+  `GET /sale` p99 is under 1 ms, k6 sees about 1 s). k6's latency thresholds are reported as the client's view and
+  cross; its other thresholds must hold. ADR 0007.
+- Cold start (`WARMUP=0s`): every check passed and N5 held at the gateway, reserve at p99 226 ms against 300.
+- Each check was seen failing on planted data, then passing once it was restored: sale:stock at -5, a paid count of
+  101, a repeated queue position, admission past the last position, admission at 50 behind 70 reserving users (with
+  the waiting room stopped, or the admitter moves the cursor on), a second active reservation for a paid user, a
+  reserving user's position removed (the queue and order checks), and a queue-order tolerance of 30 against 290
+  positions out of order. `run.sh` failed on a summary with the stock threshold crossed; `edge-latency.sh` failed with
+  a 200 ms reserve limit against the cold run's 226 ms. `./mvnw verify` green (39, 48, 68, 86 tests);
+  `ComposeFileTest` covers the k6 service. `scripts/check-gateway.sh` passes all 15 checks at the default limits on
+  the final code.
+- Publish wait: on a cold run, 8 of 210 events (4%) were not confirmed within the 100 ms reserve waits; they were
+  republished from `sale:retry` and none was lost. 100 ms stays: reserve's p99 stays well inside its 300 ms.
+- Found on the way, all fixed: nginx's 1,024 connections per worker (now 16,384, `gateway/nginx.conf`); the gateway's
+  memory (90 MB of 128 MB, now 256 MB); the unbuffered access log; the fixed bursts, which cap one IP per millisecond
+  at any rate (now `GATEWAY_BURST_*`, user-approved; my claim in M6 that a raised rate made them irrelevant was
+  wrong); k6 out of memory at 4 GB while summing up (now 8 GB); Go in k6 throttled by its CPU limit (now
+  `GOMAXPROCS=2`).
+
 ## Open items
 
 - Security audit (end of M6): F3, F9 and F10 are open, F2, F4, F6 and F8 accepted for the lab (see the audit above);
-  dependency-check runs in the M8 audit. M7's single-IP load test must raise `GATEWAY_RATE_*`.
+  dependency-check runs in the M8 audit.
+- Once, at the start of an M7 run, 19 of the warm-up's 300 simultaneous joins got 503: the gateway timed out (2 s)
+  connecting to a waiting-room replica. Not seen in the three full runs after it, or in ten bursts of 300 joins on a
+  freshly restarted gateway, with Tomcat's accept queue at 100 or 1,024 alike. Watch for it with M8's metrics.
+- Reserve's p99 at the gateway ranged from 44 ms to 290 ms across six warm M7 runs, against N5's 300 ms: a sell-out
+  bunched into one second meets a stock gate the warm-up can't warm. Look at where the time goes with M8's metrics.
 - ArchUnit layer test: in all three services (since M2, M3, M4).
 - Service health: `waiting-room` and `sale-api` cover Redis (M2, M3); `order-service` covers Redis and Postgres
   (M4, M5). Kafka has no Spring Boot health indicator, and sale-api stays healthy without Kafka on purpose (events
@@ -282,10 +320,11 @@
   process lives to count it): one popped from `sale:retry` by an instance that crashes before sending it; one whose
   publish fails while Redis is down too; one whose instance dies within the 100 ms it waits for the broker's ack. The
   reconciler recreates the record from Redis within two of its passes, about 60 s (since M5).
-- Publish wait (100 ms) at a cold start: on freshly started sale-api replicas, the first burst of 50 parallel
-  reserves had 18 to 50 of 100 sends unconfirmed within 100 ms (warm or fresh broker alike; 50 before the producer
-  warm-up at startup was added). Those events went to `sale:retry` as well, so the topic held duplicates: 118 to 150
-  events, always exactly 100 distinct `eventId`s, none lost. Tune `PUBLISH_WAIT` in M7 against measured latency.
+- Publish wait (100 ms) at a cold start: on freshly started sale-api replicas, the first burst of 50 parallel reserves
+  had 18 to 50 of 100 sends unconfirmed within 100 ms (warm or fresh broker alike; 50 before the producer warm-up at
+  startup was added). Those events went to `sale:retry` as well, so the topic held duplicates: 118 to 150 events,
+  always exactly 100 distinct `eventId`s, none lost. Measured in M7: 4% of events on a cold 10,000-user run; 100 ms
+  stays.
 - The consumer handles what the producers can send since M5: a `reservation.created` republished after the same
   user's `order.paid` (fills the expiry only), the same event twice (skipped by `eventId`), and a
   `reservation.released` (`refunded`) after the sweeper's (`expired`) (ignored as stale).

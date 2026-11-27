@@ -22,7 +22,7 @@ import org.yaml.snakeyaml.Yaml;
 class ComposeFileTest {
 
   /** One-shot jobs: they exit, so a healthcheck has nothing to watch. */
-  private static final List<String> ONE_SHOT = List.of("kafka-init");
+  private static final List<String> ONE_SHOT = List.of("kafka-init", "k6");
 
   @Test
   void onlyTheGatewayPublishesAPortAndEveryServiceHasAMemoryLimitAndAHealthcheck() throws Exception {

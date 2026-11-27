@@ -5,3 +5,4 @@ target/
 .vscode/
 .env
 .claude/settings.local.json
+loadtest/out/

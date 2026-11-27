@@ -20,8 +20,8 @@ This file holds rules only; history and status live in `docs/`.
 ./mvnw -pl sale-api -am verify                  # one module and what it depends on
 docker compose up --build -d                    # the full stack; rebuild after code changes
 docker compose up -d --scale sale-api=3 --scale waiting-room=2
-k6 run loadtest/<script>.js                     # load test through the gateway on :8080 (from M7)
-<post-run invariant check script>               # from M7: paid <= SALE_STOCK, one hold per user, FCFS order
+loadtest/run.sh                                 # the load test: fresh stack, k6 journey, then every check (from M7)
+loadtest/check-invariants.sh                    # post-run: paid <= SALE_STOCK, one hold per user, FCFS order
 ```
 
 Verify a change on the Compose stack with the scaled replicas first (that is the stack closest to production);
@@ -154,6 +154,10 @@ the trade-off and your recommendation.** Record the answer under "Rulings".
 - 2026-11-26: a Lua script returning a list is a raw `RedisScript<List>` (Spring names a script's result type by
   `Class`), confined to its adapter and config bean; the adapter checks each element with `instanceof`. An exception
   to "no raw types", not a finding.
+- 2026-11-27: N5 latency is judged at the gateway (`$request_time`, `loadtest/edge-latency.sh`); k6's thresholds are
+  the client's view, reported, since k6 shares the lab machine and adds its own delay (ADR 0007).
+- 2026-11-27: "queue order matches reservation order" (SPEC.md, M7) is checked exactly for admission and within the
+  polling lag (3 x `ADMIT_PER_SEC` positions) for reservation order: users learn of admission by polling (ADR 0007).
 
 ## Security
 
