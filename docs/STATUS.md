@@ -11,7 +11,7 @@
 | M5 Kafka to Postgres pipeline | done (merged 2026-11-27) | see below |
 | M6 Edge gateway | done (merged 2026-11-27) | see below |
 | M7 Load test and invariants | done (merged 2026-11-27) | see below |
-| M8 Observability and chaos | check passed, in review | see below |
+| M8 Observability and chaos | done (merged 2026-11-27) | see below |
 
 ## M1 verification (2026-11-26)
 
