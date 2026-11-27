@@ -1,0 +1,288 @@
+# Unit tests for alerts.yml, run by scripts/check-alerts.sh (promtool test rules). Each test feeds one series that
+# must fire the alert and one that must not, and checks that exactly the first fires.
+rule_files:
+  - alerts.yml
+evaluation_interval: 5s
+
+tests:
+  - name: a job that stopped completing is stale, one that keeps completing is not
+    interval: 5s
+    input_series:
+      # A healthy job's last-completed gauge keeps pace with the clock (time() is 0 at the start of a test).
+      - series: 'waiting_room_admitter_last_completed_seconds{instance="wr-1"}'
+        values: '0+5x30'
+      - series: 'waiting_room_admitter_last_completed_seconds{instance="wr-2"}'
+        values: '0x30'
+      - series: 'order_service_sweeper_last_completed_seconds{instance="os-1"}'
+        values: '0x30'
+      - series: 'sale_api_retry_republisher_last_completed_seconds{instance="sa-1"}'
+        values: '0x30'
+      - series: 'order_service_retry_republisher_last_completed_seconds{instance="os-1"}'
+        values: '0+5x30'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: AdmitterStale
+        exp_alerts:
+          - exp_labels: {severity: page, instance: wr-2}
+            exp_annotations:
+              summary: "The admitter on wr-2 has not completed for over 10 s: the queue stops moving."
+              runbook_url: docs/RUNBOOK.md#a-periodic-job-is-stale
+      - eval_time: 1m
+        alertname: SweeperStale
+        exp_alerts:
+          - exp_labels: {severity: page, instance: os-1}
+            exp_annotations:
+              summary: "The sweeper on os-1 has not completed for over 10 s: expired holds keep units."
+              runbook_url: docs/RUNBOOK.md#a-periodic-job-is-stale
+      - eval_time: 1m
+        alertname: RetryRepublisherStale
+        exp_alerts:
+          - exp_labels: {severity: page, instance: sa-1}
+            exp_annotations:
+              summary: "The retry republisher on sa-1 has not completed for over 10 s."
+              runbook_url: docs/RUNBOOK.md#a-periodic-job-is-stale
+      - eval_time: 25s
+        alertname: AdmitterStale
+        exp_alerts: [] # stale for 15 s, not yet for the 30 s the rule waits
+
+  - name: the reconciler is stale after three missed passes
+    interval: 30s
+    input_series:
+      - series: 'order_service_reconciler_last_completed_seconds{instance="os-1"}'
+        values: '0x10'
+      - series: 'order_service_reconciler_last_completed_seconds{instance="os-2"}'
+        values: '0+30x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ReconcilerStale
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: ReconcilerStale
+        exp_alerts:
+          - exp_labels: {severity: page, instance: os-1}
+            exp_annotations:
+              summary: "The reconciler on os-1 has not completed for over 90 s (three passes)."
+              runbook_url: docs/RUNBOOK.md#a-periodic-job-is-stale
+
+  - name: a target that stops answering is down, and a service with no replica up is gone
+    interval: 5s
+    input_series:
+      - series: 'up{service="sale-api", instance="sa-1"}'
+        values: '1x20'
+      - series: 'up{service="sale-api", instance="sa-2"}'
+        values: '0x20'
+      - series: 'up{service="waiting-room", instance="wr-1"}'
+        values: '1x20'
+      - series: 'up{service="order-service", instance="os-1"}'
+        values: '0x20'
+      - series: 'up{service="gateway", instance="gw-1"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ServiceDown
+        exp_alerts:
+          - exp_labels: {severity: page, service: sale-api, instance: sa-2}
+            exp_annotations:
+              summary: "sale-api at sa-2 has not answered a scrape for 30 s."
+              runbook_url: docs/RUNBOOK.md#a-service-is-down
+          - exp_labels: {severity: page, service: order-service, instance: os-1}
+            exp_annotations:
+              summary: "order-service at os-1 has not answered a scrape for 30 s."
+              runbook_url: docs/RUNBOOK.md#a-service-is-down
+      - eval_time: 1m
+        alertname: ServiceGone
+        exp_alerts:
+          - exp_labels: {severity: page, service: order-service}
+            exp_annotations:
+              summary: "No replica of order-service is up."
+              runbook_url: docs/RUNBOOK.md#a-service-is-down
+
+  - name: a service with fewer replicas up than in the last 10 minutes lost one
+    interval: 1m
+    input_series:
+      - series: 'up{service="sale-api", instance="sa-1"}'
+        values: '1x15'
+      - series: 'up{service="sale-api", instance="sa-2"}'
+        values: '1x15'
+      - series: 'up{service="sale-api", instance="sa-3"}'
+        values: '1 1 1 1 1 stale' # the killed replica leaves the targets: Prometheus marks it stale
+      - series: 'up{service="waiting-room", instance="wr-1"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ReplicaLost
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: ReplicaLost
+        exp_alerts:
+          - exp_labels: {severity: page, service: sale-api}
+            exp_annotations:
+              summary: "sale-api has fewer replicas up than it had in the last 10 minutes."
+              runbook_url: docs/RUNBOOK.md#a-service-is-down
+
+  - name: the gateway's heartbeat stopping means its metrics stopped
+    interval: 15s
+    input_series:
+      - series: 'gateway_http_response_count_total{route="healthz", status="200"}'
+        values: '0+3x8 24x12'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: GatewayMetricsMissing
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: GatewayMetricsMissing
+        exp_alerts:
+          - exp_labels: {severity: page}
+            exp_annotations:
+              summary: "No requests from the gateway reach its metrics: the edge alerts can't fire."
+              runbook_url: docs/RUNBOOK.md#the-gateways-metrics-stopped
+
+  - name: the stock invariant breaks only when the drift is not zero
+    interval: 30s
+    input_series:
+      - series: 'order_service_invariant_drift{instance="os-1"}'
+        values: '0 0 -1 -1 -1 -1'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: StockInvariantBroken
+        exp_alerts: []
+      - eval_time: 2m30s
+        alertname: StockInvariantBroken
+        exp_alerts:
+          - exp_labels: {severity: page}
+            exp_annotations:
+              summary: "stock + holds + paid differs from SALE_STOCK by -1 (Invariant 1)."
+              runbook_url: docs/RUNBOOK.md#the-stock-invariant-is-broken
+
+  - name: counters that should stay at zero alert as soon as they move
+    interval: 15s
+    input_series:
+      - series: 'sale_api_view_stale_total{instance="sa-1"}'
+        values: '0 0 0 0 3 3 3 3 3 3 3 3'
+      - series: 'events_lost_total{instance="sa-1"}'
+        values: '0 0 0 0 1 1 1 1'
+      - series: 'order_service_reconciler_repair_failed_total{instance="os-1"}'
+        values: '0x10'
+      - series: 'order_service_events_dead_lettered_total{instance="os-1"}'
+        values: '0 0 0 0 2 2 2 2'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: DeadLettered
+        exp_alerts: []
+      - eval_time: 1m15s
+        alertname: DeadLettered
+        exp_alerts:
+          - exp_labels: {severity: ticket}
+            exp_annotations:
+              summary: "An event went to flash-sale.orders.dlq (docs/SECURITY.md, class 10: any DLQ message)."
+              runbook_url: docs/RUNBOOK.md#an-event-went-to-the-dlq
+      - eval_time: 1m15s
+        alertname: StockGateUnreachable
+        exp_alerts:
+          - exp_labels: {severity: page}
+            exp_annotations:
+              summary: "sale-api could not read the stock from Redis: reserves fail closed, views show the last stock."
+              runbook_url: docs/RUNBOOK.md#redis-is-down
+      - eval_time: 2m45s
+        alertname: StockGateUnreachable
+        exp_alerts: [] # a minute after the last stale view
+      - eval_time: 1m15s
+        alertname: EventsLost
+        exp_alerts:
+          - exp_labels: {severity: ticket}
+            exp_annotations:
+              summary: "An event was lost with no retry left; the reconciler recreates the record within about 60 s."
+              runbook_url: docs/RUNBOOK.md#events-were-lost
+      - eval_time: 2m
+        alertname: ReconcilerRepairFailing
+        exp_alerts: []
+
+  - name: a failed repair alerts
+    interval: 30s
+    input_series:
+      - series: 'order_service_reconciler_repair_failed_total{instance="os-1"}'
+        values: '0 0 1 1'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ReconcilerRepairFailing
+        exp_alerts:
+          - exp_labels: {severity: ticket}
+            exp_annotations:
+              summary: "The reconciler could not repair a gap between Redis and Postgres."
+              runbook_url: docs/RUNBOOK.md#the-record-and-redis-disagree
+
+  - name: a consumer far behind for two minutes is lagging, a short backlog is not
+    interval: 30s
+    input_series:
+      - series: 'order_service_consumer_backlog{instance="os-1"}'
+        values: '0 5000 0 0 0 0 0 0 5000 5000 5000 5000 5000 5000'
+    alert_rule_test:
+      - eval_time: 1m30s
+        alertname: ConsumerLagging
+        exp_alerts: []
+      - eval_time: 6m30s
+        alertname: ConsumerLagging
+        exp_alerts:
+          - exp_labels: {severity: page}
+            exp_annotations:
+              summary: "The record consumer is 5k events behind: Postgres is slow or down."
+              runbook_url: docs/RUNBOOK.md#postgres-is-down
+
+  - name: bursts of 401, 429 and 5xx at the gateway alert, a trickle does not
+    interval: 15s
+    input_series:
+      # 1,800 401s a minute = 30 a second; 600 429s a minute = 10 a second (under the 50 a second limit).
+      - series: 'gateway_http_response_count_total{route="reserve", status="401"}'
+        values: '0+450x12'
+      - series: 'gateway_http_response_count_total{route="join", status="429"}'
+        values: '0+150x12'
+      - series: 'gateway_http_response_count_total{route="sale", status="503"}'
+        values: '0+30x12'
+    alert_rule_test:
+      - eval_time: 2m30s
+        alertname: UnauthorizedBurst
+        exp_alerts:
+          - exp_labels: {severity: ticket}
+            exp_annotations:
+              summary: "30 answers 401 a second at the gateway: someone is trying tokens."
+              runbook_url: docs/RUNBOOK.md#a-burst-of-401-or-429
+      - eval_time: 2m30s
+        alertname: RateLimitedBurst
+        exp_alerts: []
+      - eval_time: 2m30s
+        alertname: GatewayErrors
+        exp_alerts:
+          - exp_labels: {severity: page}
+            exp_annotations:
+              summary: "2 answers 5xx a second at the gateway."
+              runbook_url: docs/RUNBOOK.md#a-service-is-down
+
+  - name: reserve is slow when its p99 at the gateway is over 300 ms for five minutes
+    interval: 1m
+    input_series:
+      # 100 reserves a minute: 98 under 50 ms, 2 at 0.5 to 1 s, so the p99 sits in the 0.5 to 1 s bucket.
+      - series: 'gateway_http_response_time_seconds_hist_bucket{route="reserve", le="0.05"}'
+        values: '0+98x12'
+      - series: 'gateway_http_response_time_seconds_hist_bucket{route="reserve", le="0.3"}'
+        values: '0+98x12'
+      - series: 'gateway_http_response_time_seconds_hist_bucket{route="reserve", le="0.5"}'
+        values: '0+98x12'
+      - series: 'gateway_http_response_time_seconds_hist_bucket{route="reserve", le="1"}'
+        values: '0+100x12'
+      - series: 'gateway_http_response_time_seconds_hist_bucket{route="reserve", le="+Inf"}'
+        values: '0+100x12'
+      - series: 'gateway_http_response_time_seconds_hist_bucket{route="sale", le="0.05"}'
+        values: '0+100x12'
+      - series: 'gateway_http_response_time_seconds_hist_bucket{route="sale", le="+Inf"}'
+        values: '0+100x12'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ReserveSlow
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: ReserveSlow
+        exp_alerts:
+          - exp_labels: {severity: ticket}
+            exp_annotations:
+              summary: "Reserve's p99 at the gateway is 750ms, over N5's 300 ms."
+              runbook_url: docs/RUNBOOK.md#reserve-is-slow

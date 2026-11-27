@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # M6 Check, from the host through the gateway on :8080 (SPEC.md, M6): an unauthenticated reserve gets 401 at the
 # gateway, and an admitted user can reserve and pay. Also checks what the edge promises: the sale page, the 1 s cache
-# on GET /sale, per-IP rate limiting, unrouted internal paths, and that only the gateway publishes a host port.
+# on GET /sale, per-IP rate limiting, unrouted internal paths, and that only the gateway (and Grafana, from M8)
+# publishes a host port.
 # Run from the repo root on a running stack with fresh stock. Exit status: 0 when every check passes, 1 otherwise.
 set -uo pipefail
 
@@ -64,6 +65,6 @@ check "a burst from one IP is rate limited (some 429)" "$(echo "$limited" | grep
 
 published="$(docker compose ps --format '{{.Service}} {{.Ports}}' | grep -- '->' | awk '{print $1}' | sort -u \
   | tr '\n' ' ' | sed 's/ $//')"
-check "only the gateway publishes a host port" "$published" gateway
+check "only the gateway and Grafana publish a host port" "$published" "gateway grafana"
 
 exit "$failed"

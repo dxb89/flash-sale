@@ -31,6 +31,7 @@ import lab.flashsale.saleapi.support.TestKafka;
 import lab.flashsale.saleapi.support.TestRedis;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceClientConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
@@ -51,10 +52,10 @@ class SaleServiceTest {
   private final MutableClock clock = new MutableClock(START);
   private final TokenSigner signer =
       new TokenSigner("test-secret-0123456789abcdef-0123".getBytes(StandardCharsets.UTF_8));
+  private final SimpleMeterRegistry meters = new SimpleMeterRegistry();
   private final SaleService sale = new SaleService(TestRedis.stockGate(redis),
       new EventDelivery(new KafkaEventSink(kafka), new RedisRetryList(redis), new SimpleMeterRegistry()), signer,
-      clock, new SaleTerms("Lab Edition Sneaker", new BigDecimal("99.00"), SALE_STOCK, HOLD_TTL, START),
-      new SimpleMeterRegistry());
+      clock, new SaleTerms("Lab Edition Sneaker", new BigDecimal("99.00"), SALE_STOCK, HOLD_TTL, START), meters);
   /** Each test's users are unique across the shared Kafka topic. */
   private final String run = UUID.randomUUID().toString().substring(0, 8);
 
@@ -213,7 +214,7 @@ class SaleServiceTest {
   }
 
   @Test
-  void withRedisDownTheViewShowsTheLastKnownStockAndCountsIt() {
+  void withRedisDownTheViewShowsTheLastKnownStockAndAReserveFailsClosedBothCounted() {
     try (var own = new GenericContainer<>("redis:7.4.12").withExposedPorts(6379).withStartupAttempts(3)) {
       own.start();
       var client = LettuceClientConfiguration.builder().commandTimeout(Duration.ofMillis(500)).build();
@@ -235,9 +236,12 @@ class SaleServiceTest {
         assertThat(ownSale.view()).isEqualTo(new SaleView("Lab Edition Sneaker", new BigDecimal("99.00"), "EUR",
             SaleStatus.LIVE, 42));
         assertThat(meters.counter(SaleService.STALE_VIEWS).count()).isEqualTo(1);
+        assertThatThrownBy(() -> ownSale.reserve(accessToken(user(1)), "k")).isInstanceOf(DataAccessException.class);
+        assertThat(meters.counter(SaleService.RESERVES, "outcome", "error").count()).isEqualTo(1);
       } finally {
         own.getDockerClient().unpauseContainerCmd(own.getContainerId()).exec();
       }
+      assertThat(ownRedis.opsForValue().get(RedisKeys.STOCK)).isEqualTo("42"); // failed closed: no unit taken
     }
   }
 
@@ -247,6 +251,39 @@ class SaleServiceTest {
 
     assertThat(sale.preloadStock()).isFalse();
     assertThat(redis.opsForValue().get(RedisKeys.STOCK)).isEqualTo(Integer.toString(SALE_STOCK - 1));
+  }
+
+  @Test
+  void everyReserveIsCountedByItsOutcomeAndTheStockIsAGauge() {
+    String first = accessToken(user(0));
+    sale.reserve(first, "key-1");
+    sale.reserve(first, "key-1");
+    assertThatThrownBy(() -> sale.reserve(first, "key-2")).isInstanceOf(AlreadyReservedException.class);
+    for (int i = 1; i < SALE_STOCK; i++) {
+      sale.reserve(accessToken(user(i)), "k");
+    }
+    assertThatThrownBy(() -> sale.reserve(accessToken(user(SALE_STOCK)), "k")).isInstanceOf(SoldOutException.class);
+    assertThatThrownBy(() -> sale.reserve(accessToken(user(SALE_STOCK + 1)), "k"))
+        .isInstanceOf(SoldOutException.class);
+    assertThatThrownBy(() -> sale.reserve("forged", "k")).isInstanceOf(InvalidTokenException.class);
+    assertThatThrownBy(() -> sale.reserve(first, "not a key")).isInstanceOf(InvalidIdempotencyKeyException.class);
+    clock.advance(Duration.ofSeconds(-1)); // before the sale starts
+    assertThatThrownBy(() -> sale.reserve(first, "k")).isInstanceOf(NotStartedException.class);
+
+    assertThat(reserves("reserved")).isEqualTo(SALE_STOCK);
+    assertThat(reserves("replayed")).isEqualTo(1);
+    assertThat(reserves("already_reserved")).isEqualTo(1);
+    assertThat(reserves("sold_out")).isEqualTo(1);
+    assertThat(reserves("sold_out_local")).isEqualTo(1);
+    assertThat(reserves("invalid_token")).isEqualTo(1);
+    assertThat(reserves("invalid_key")).isEqualTo(1);
+    assertThat(reserves("not_started")).isEqualTo(1);
+    assertThat(meters.get(SaleService.STOCK).gauge().value()).isZero();
+    assertStockInvariant();
+  }
+
+  private double reserves(String outcome) {
+    return meters.counter(SaleService.RESERVES, "outcome", outcome).count();
   }
 
   /** CLAUDE.md, Invariant 1, before payment exists (M4): stock + active holds = SALE_STOCK. */

@@ -19,9 +19,11 @@ This file holds rules only; history and status live in `docs/`.
 ./mvnw verify                                   # unit + Testcontainers tests (real Redis, Postgres, Kafka)
 ./mvnw -pl sale-api -am verify                  # one module and what it depends on
 docker compose up --build -d                    # the full stack; rebuild after code changes
-docker compose up -d --scale sale-api=3 --scale waiting-room=2
+docker compose up -d --scale sale-api=3 --scale waiting-room=2 --scale order-service=2
 loadtest/run.sh                                 # the load test: fresh stack, k6 journey, then every check (from M7)
 loadtest/check-invariants.sh                    # post-run: paid <= SALE_STOCK, one hold per user, FCFS order
+loadtest/chaos.sh                               # the load test with redis, sale-api and postgres failing (from M8)
+scripts/check-alerts.sh                         # the alert rules: promtool checks and unit tests, runbook links
 ```
 
 Verify a change on the Compose stack with the scaled replicas first (that is the stack closest to production);
@@ -48,6 +50,8 @@ purpose and see a test fail, and if none does, first add a test pinning today's 
 - `order-service` runs four jobs in one deployable: the Kafka consumer, the sweeper, the reconciler and the mock
   payment provider.
 - `gateway/`: `nginx.conf` and the static sale page.
+- `observability/`: Prometheus's config and alert rules (with their promtool tests), the gateway log exporter's
+  config, Grafana's provisioning and dashboard.
 - Flyway migrations: `order-service/src/main/resources/db/migration` (the service that owns the database ships its
   schema).
 
@@ -220,7 +224,10 @@ Where a test goes follows the seams below; ask before testing at a new kind of s
 - **Service behaviour** is asserted through the service's public methods, through the port when the effect is only
   visible there.
 - **Config and structure** are static tests: ArchUnit layers, the Compose file (only the gateway publishes a port,
-  every service has a healthcheck and a memory limit), every config property documented in the README.
+  and Grafana on 127.0.0.1; every service has a memory limit, and a healthcheck unless its image has nothing to run
+  one with), every config property documented in the README.
+- **Alert rules** are unit-tested with promtool (`observability/alerts.test.yml`): each alert fires on a series that
+  should fire it and stays quiet on one that shouldn't.
 - **Stack tests and load runs** accept every legitimate ordering of concurrent paths and check the final state with
   the invariant check script. Keep the full output of a failing run.
 - **Judge a run by the exit code and the failing test's name.**

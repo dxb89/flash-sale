@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.micrometer.tracing.Tracer;
+import io.micrometer.tracing.propagation.Propagator;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
@@ -25,7 +27,8 @@ class CheckoutServiceTest {
   private final Clock clock = Clock.systemUTC();
   private final SimpleMeterRegistry meters = new SimpleMeterRegistry();
   private final CheckoutService checkout =
-      new CheckoutService(new HttpOrderGateway(orderService.url(), Duration.ofMillis(500)), signer, clock, meters);
+      new CheckoutService(new HttpOrderGateway(orderService.url(), Duration.ofMillis(500),
+          Tracer.NOOP, Propagator.NOOP), signer, clock, meters);
 
   @AfterEach
   void stop() {

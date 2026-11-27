@@ -20,11 +20,13 @@ The classes every commit is checked against, the scans, and how to run a full au
    authenticated before it changes anything.
 6. **Secrets and failing safe:** no secrets or tokens in logs, errors or traces; generic error bodies; every error path
    fails closed or degrades visibly, never open by accident.
-7. **Hardening:** Java services and the gateway run as a non-root user; only the gateway publishes a host port; memory
-   limits set.
-8. **Supply chain:** images pinned by version (`redis:7.x.y`, `postgres:16.x`, `nginx-unprivileged:1.27.x`,
-   `apache/kafka:3.x.y`, `eclipse-temurin:21.x`), the Maven wrapper by checksum, plugin and scanner versions pinned in
-   the parent pom or named with their version on the command line.
+7. **Hardening:** Java services, the gateway and the observability services run as a non-root user; only the gateway
+   publishes a host port, and Grafana one on 127.0.0.1; memory limits set; actuator exposes only health and the
+   metrics, and the gateway routes neither.
+8. **Supply chain:** images pinned by version (`redis:7.x.y`, `postgres:16.x`, `nginx-unprivileged:1.30.x`,
+   `apache/kafka:3.x.y`, `eclipse-temurin:21.x`, `prom/prometheus:v3.x.y`, `grafana/grafana:13.x.y`,
+   `prometheus-nginxlog-exporter:v1.x.y`, `grafana/k6:2.x.y`), the Maven wrapper by checksum, plugin and scanner
+   versions pinned in the parent pom or named with their version on the command line.
 9. **Cryptography:** reservation ids, event ids and token nonces from `SecureRandom` (`UUID.randomUUID()`); the token
    and webhook HMAC keys at least 256 bits.
 10. **Logging and alerting:** bursts of 401/429 and any DLQ message are alerted on; a trace id travels across services
@@ -34,8 +36,10 @@ The classes every commit is checked against, the scans, and how to run a full au
 
 Run with every audit and whenever the parent pom's versions change; results go to `docs/STATUS.md`:
 
-- `./mvnw org.owasp:dependency-check-maven:<version>:check`, with the version written out (class 8); a finding with a
-  CVSS score of 7 or more is fixed or answered before the audit closes.
+- Trivy (`aquasec/trivy:<version>`, the version written out; class 8) over every image the stack runs, ours with the
+  services' jars and dependencies in them, and the third-party ones: `trivy image --scanners vuln <image>`. A finding
+  with a CVSS score of 7 or more is fixed or answered before the audit closes. (OWASP dependency-check needs an NVD
+  API key from version 13; Trivy needs none, and also covers the images' OS packages.)
 - `gitleaks` over the whole history; each false positive goes in `.gitleaksignore` with its reason.
 
 ## How to run an audit

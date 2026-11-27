@@ -1,5 +1,8 @@
 package lab.flashsale.saleapi.adapter;
 
+import io.micrometer.tracing.Span;
+import io.micrometer.tracing.Tracer;
+import io.micrometer.tracing.propagation.Propagator;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -14,7 +17,10 @@ import org.slf4j.LoggerFactory;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-/** POST {ORDER_SERVICE_URL}/internal/pay with the user's Bearer token. */
+/**
+ * POST {ORDER_SERVICE_URL}/internal/pay with the user's Bearer token, and the current trace as a W3C traceparent
+ * header (the JDK's HttpClient is not instrumented, so the adapter writes it).
+ */
 public final class HttpOrderGateway implements OrderGateway {
 
   private static final Logger LOG = LoggerFactory.getLogger(HttpOrderGateway.class);
@@ -23,20 +29,29 @@ public final class HttpOrderGateway implements OrderGateway {
   private final HttpClient http;
   private final URI payUri;
   private final Duration timeout;
+  private final Tracer tracer;
+  private final Propagator propagator;
 
-  public HttpOrderGateway(URI orderServiceUrl, Duration timeout) {
+  public HttpOrderGateway(URI orderServiceUrl, Duration timeout, Tracer tracer, Propagator propagator) {
     this.http = HttpClient.newBuilder().connectTimeout(timeout).build();
     this.payUri = orderServiceUrl.resolve(PayApi.PATH);
     this.timeout = timeout;
+    this.tracer = tracer;
+    this.propagator = propagator;
   }
 
   @Override
   public PayReply pay(String accessToken) {
     HttpResponse<String> response;
     try {
-      response = http.send(HttpRequest.newBuilder(payUri).timeout(timeout)
+      HttpRequest.Builder request = HttpRequest.newBuilder(payUri).timeout(timeout)
           .header("Authorization", "Bearer " + accessToken)
-          .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+          .POST(HttpRequest.BodyPublishers.noBody());
+      Span span = tracer.currentSpan();
+      if (span != null) {
+        propagator.inject(span.context(), request, HttpRequest.Builder::header);
+      }
+      response = http.send(request.build(), HttpResponse.BodyHandlers.ofString());
     } catch (Exception e) {
       if (e instanceof InterruptedException) {
         Thread.currentThread().interrupt();

@@ -10,6 +10,9 @@ spring:
       timeout: 1s
       connect-timeout: 1s
   kafka:
+    template:
+      # Each event carries its reserve's trace id in a traceparent header (M8).
+      observation-enabled: true
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.apache.kafka.common.serialization.StringSerializer
@@ -30,3 +33,14 @@ sale:
   price: ${SALE_PRICE:99.00}
   # Where POST /sale/pay forwards to.
   order-service-url: ${ORDER_SERVICE_URL:http://order-service:8083}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # Only health and the metrics; the gateway routes neither (docs/SECURITY.md, class 2).
+        include: health,prometheus
+  tracing:
+    sampling:
+      # Every request gets a trace id for the logs; nothing is exported, so sampling costs no network.
+      probability: 1.0

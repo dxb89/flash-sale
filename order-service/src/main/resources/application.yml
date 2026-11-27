@@ -32,6 +32,10 @@ spring:
     listener:
       # Commit each record's offset after its listener call returns, that is after its transaction committed.
       ack-mode: record
+      # The consumer continues the trace an event's traceparent header carries (M8).
+      observation-enabled: true
+    template:
+      observation-enabled: true
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.apache.kafka.common.serialization.StringSerializer
@@ -59,3 +63,14 @@ order:
     pending-rate: ${PAYMENT_PENDING_RATE:0.05}
     webhook-delay: ${PAYMENT_WEBHOOK_DELAY_MS:1000}ms
     webhook-secret: ${PAYMENT_WEBHOOK_SECRET:}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # Only health and the metrics; the gateway routes neither (docs/SECURITY.md, class 2).
+        include: health,prometheus
+  tracing:
+    sampling:
+      # Every request gets a trace id for the logs; nothing is exported, so sampling costs no network.
+      probability: 1.0

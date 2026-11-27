@@ -17,6 +17,7 @@ import lab.flashsale.common.event.EventPayload;
 import lab.flashsale.common.event.SaleEvent;
 import lab.flashsale.orderservice.config.PipelineConfig;
 import lab.flashsale.orderservice.domain.Hold;
+import lab.flashsale.orderservice.domain.RecordConsumer;
 import lab.flashsale.orderservice.service.EventRecorder;
 import lab.flashsale.orderservice.support.StackContainers;
 import org.apache.kafka.clients.admin.Admin;
@@ -64,7 +65,7 @@ class PipelineTest {
 
   @BeforeEach
   void listenerRuns() {
-    MessageListenerContainer container = listeners.getListenerContainer(OrderEventListener.ID);
+    MessageListenerContainer container = listeners.getListenerContainer(RecordConsumer.GROUP);
     if (!container.isRunning()) {
       container.start();
     }
@@ -138,7 +139,7 @@ class PipelineTest {
     }
     batch.forEach(event -> kafka.send(Topics.ORDERS, event.userId(), EventCodec.encode(event)));
     kafka.flush();
-    MessageListenerContainer container = listeners.getListenerContainer(OrderEventListener.ID);
+    MessageListenerContainer container = listeners.getListenerContainer(RecordConsumer.GROUP);
     await(() -> batchRows() >= 50);
     container.stop();
     assertThat(batchRows()).isLessThan(500);
@@ -147,17 +148,17 @@ class PipelineTest {
         kafkaContainer.getBootstrapServers()))) {
       await(() -> {
         try {
-          return admin.describeConsumerGroups(List.of(OrderEventListener.ID)).all().get()
-              .get(OrderEventListener.ID).members().isEmpty();
+          return admin.describeConsumerGroups(List.of(RecordConsumer.GROUP)).all().get()
+              .get(RecordConsumer.GROUP).members().isEmpty();
         } catch (Exception e) {
           return false;
         }
       });
       Map<TopicPartition, OffsetAndMetadata> earliest = new HashMap<>();
-      admin.listConsumerGroupOffsets(OrderEventListener.ID).partitionsToOffsetAndMetadata().get()
+      admin.listConsumerGroupOffsets(RecordConsumer.GROUP).partitionsToOffsetAndMetadata().get()
           .forEach((partition, offset) -> earliest.put(partition,
               new OffsetAndMetadata(0)));
-      admin.alterConsumerGroupOffsets(OrderEventListener.ID, earliest).all().get();
+      admin.alterConsumerGroupOffsets(RecordConsumer.GROUP, earliest).all().get();
     }
     double duplicatesBefore = meters.counter(EventRecorder.DUPLICATES).count();
     container.start();

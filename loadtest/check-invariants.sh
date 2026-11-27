@@ -5,11 +5,15 @@
 # - no user has two reservations at once, or pays twice (Invariant 4: a user may reserve again after a release);
 # - queue order (CLAUDE.md, Invariant 3). Exact: every user got one position, 1 to wr:seq with none skipped or
 #   repeated, the admitted cursor never passed the last one, and every reservation belongs to an admitted user.
-#   Measured: in the first SALE_STOCK reservations, a user ahead in the queue may reserve after one behind only by
-#   the delay of polling for admission, at most 3 s of admissions (3 x ADMIT_PER_SEC positions); the largest such
-#   distance is reported.
-# The journey also checks every stock it saw on GET /sale was >= 0 (its stock_seen threshold, which run.sh enforces).
-# Then runs scripts/check-record.sh --events, so Redis and Postgres agree, once the consumer has caught up.
+#   Measured: over each user's first reservation (a user who reserves again after a declined payment or an expired
+#   hold is not out of turn), the first SALE_STOCK of them: a user ahead in the queue may reserve after one behind
+#   only by the delay of polling for admission, at most 3 s of admissions (3 x ADMIT_PER_SEC positions); the largest
+#   such distance is reported. With MEASURED_ORDER=report (the chaos run, where every outage stops users for seconds
+#   to minutes) it is reported but doesn't fail; the exact checks still do.
+# The journey also checks every stock it saw on GET /sale was >= 0 (its stock_seen threshold, which run.sh and
+# chaos.sh enforce).
+# The DLQ is empty (SPEC.md, acceptance: no event failed to apply). Then runs scripts/check-record.sh --events, so
+# Redis and Postgres agree, once the consumer has caught up.
 # SALE_STOCK, ADMIT_PER_SEC and HOLD_TTL_S are read from the running services. Exit status: 0 when every check
 # passes, 1 otherwise.
 set -uo pipefail
@@ -69,22 +73,32 @@ check "every reservation's user is in the queue" "$(wc -l < "$work/reserving-pos
 check "every reservation's user was admitted" \
   "$(awk -F'\t' -v a="${admitted:-0}" '$2 > a' "$work/reserving-positions" | wc -l)" 0
 
-# Queue order, measured over the first SALE_STOCK reservations, in the order they were made: a hold expires
-# HOLD_TTL_S after its reserve. A row created by a late or missing event may have no expiry yet: it can't be placed,
-# so it is left out.
-psql "SELECT user_id, (extract(epoch FROM expires_at) * 1000)::bigint - $hold_ttl_s * 1000 FROM reservation
-  WHERE expires_at IS NOT NULL" | tr ' ' '\t' | by_user > "$work/reservations" # user<TAB>reservedAtMs
+# Queue order, measured over each user's first reservation, in the order they were made: a hold expires HOLD_TTL_S
+# after its reserve. A row created by a late or missing event may have no expiry yet: it can't be placed, so it is
+# left out.
+psql "SELECT user_id, (extract(epoch FROM min(expires_at)) * 1000)::bigint - $hold_ttl_s * 1000 FROM reservation
+  WHERE expires_at IS NOT NULL GROUP BY user_id" | tr ' ' '\t' | by_user > "$work/reservations" # user<TAB>reservedAtMs
 join -t $'\t' "$work/reservations" "$work/positions" | sort -t $'\t' -k2,2n -k3,3n \
   > "$work/ordered" # user<TAB>reservedAtMs<TAB>position
-check "every reservation with an expiry is ordered by its user's position" "$(wc -l < "$work/ordered")" \
+check "every first reservation is ordered by its user's position" "$(wc -l < "$work/ordered")" \
   "$(wc -l < "$work/reservations")"
 check "there are reservations to order" "$([ -s "$work/ordered" ] && echo yes)" yes
 head -n "$sale_stock" "$work/ordered" > "$work/first"
 tolerance=$((3 * admit_per_sec))
 worst="$(awk -F'\t' '{ if (NR > 1 && max - $3 > worst) worst = max - $3; if ($3 > max) max = $3 }
   END { print worst + 0 }' "$work/first")"
-echo "     first $(wc -l < "$work/first") reservations: at most $worst positions out of order (tolerance $tolerance)"
-check "queue order holds within the delay of polling" "$([ "$worst" -le "$tolerance" ] && echo yes)" yes
+echo "     first $(wc -l < "$work/first") users' reservations: at most $worst positions out of order" \
+  "(tolerance $tolerance)"
+if [ "${MEASURED_ORDER:-judge}" = report ]; then
+  echo "     (reported, not judged: MEASURED_ORDER=report)"
+else
+  check "queue order holds within the delay of polling" "$([ "$worst" -le "$tolerance" ] && echo yes)" yes
+fi
+
+# No event went to the DLQ: its end offsets, summed over partitions, count every message it ever held.
+dlq="$(docker compose exec -T kafka /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server localhost:9092 \
+  --topic flash-sale.orders.dlq 2>/dev/null | tr -d '\r' | awk -F: '{ n += $3 } END { print NR ? n : "unreadable" }')"
+check "the DLQ is empty" "$dlq" 0
 
 # Redis and Postgres agree, once the consumer has caught up (up to 60 s).
 record=1

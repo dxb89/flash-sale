@@ -1,5 +1,5 @@
-# The whole lab stack. Only the gateway (from M6) publishes a host port; everything else is reached on the
-# compose network, so `docker compose up --scale sale-api=3` works.
+# The whole lab stack. Only the gateway (from M6) and Grafana (from M8, on 127.0.0.1) publish a host port; everything
+# else is reached on the compose network, so `docker compose up --scale sale-api=3` works.
 
 # One token key for the services that sign (waiting-room) and verify (sale-api) tokens.
 # Lab-only default; set WR_SECRET in .env for anything else.
@@ -177,9 +177,10 @@ services:
       kafka-init:
         condition: service_completed_successfully
 
-  # The only service with a host port (SPEC.md, Docker Compose spec): the edge.
+  # The edge: the only service with a host port for users (SPEC.md, Docker Compose spec); Grafana has the one other,
+  # on this machine only.
   gateway:
-    image: nginxinc/nginx-unprivileged:1.27.5-alpine
+    image: nginxinc/nginx-unprivileged:1.30.6-alpine
     restart: unless-stopped
     ports:
       # 8080 by default (SPEC.md); GATEWAY_PORT moves it where 8080 is taken. Bound to this machine only unless
@@ -192,6 +193,7 @@ services:
       GATEWAY_BURST_QUEUE: ${GATEWAY_BURST_QUEUE:-20}
       GATEWAY_BURST_RESERVE: ${GATEWAY_BURST_RESERVE:-5}
       GATEWAY_BURST_SALE: ${GATEWAY_BURST_SALE:-40}
+      GATEWAY_MAX_CONNS: ${GATEWAY_MAX_CONNS:-256}
     volumes:
       - ./gateway/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./gateway/default.conf.template:/etc/nginx/templates/default.conf.template:ro
@@ -211,6 +213,80 @@ services:
       waiting-room:
         condition: service_healthy
       sale-api:
+        condition: service_healthy
+      # nginx resolves the syslog target once, at startup.
+      gateway-metrics:
+        condition: service_started
+
+  # The gateway's access log as metrics (M8): nginx sends each request over syslog; Prometheus scrapes :4040. Its
+  # image holds only the binary (no shell for a healthcheck): Prometheus's up metric watches it. amd64 only: the
+  # project publishes 1.11.0 per architecture, and the lab machine is amd64.
+  gateway-metrics:
+    image: ghcr.io/martin-helmich/prometheus-nginxlog-exporter/exporter:v1.11.0-amd64
+    restart: unless-stopped
+    user: "65534:65534"
+    command: ["-config-file", "/etc/nginxlog-exporter.yml"]
+    volumes:
+      - ./observability/nginxlog-exporter.yml:/etc/nginxlog-exporter.yml:ro
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/alerts.yml:/etc/prometheus/alerts.yml:ro
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/healthy"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # The dashboard (M8), on this machine only: an anonymous viewer can read it; changes need the admin login.
+  grafana:
+    image: grafana/grafana:13.2.7
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-lab-only-grafana-admin}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      # No calls home from the lab.
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      # No plugin downloads at startup: Grafana 13 would fetch and auto-update unpinned plugins from grafana.com while
+      # the stack runs (a supply-chain gap, and CPU at the worst moment: M8). The bundled Prometheus source is enough.
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_PLUGINS_PREINSTALL_AUTO_UPDATE: "false"
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    depends_on:
+      prometheus:
         condition: service_healthy
 
   # The load generator (M7), started only by loadtest/run.sh (profile loadtest). It runs on the Compose network,

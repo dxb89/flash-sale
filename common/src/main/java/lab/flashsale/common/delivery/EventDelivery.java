@@ -20,7 +20,10 @@ public final class EventDelivery {
   public static final String RETRIED = "events.retried";
   /** Undecodable entries dropped from sale:retry. */
   public static final String DROPPED = "events.dropped";
-  /** Startups whose Kafka producer warm-up failed (Kafka down): the first sends pay for it instead. */
+  /**
+   * Startups whose warm-up failed (Kafka down: the producer's metadata, or for traced sends the cluster id): the first
+   * sends pay for it instead.
+   */
   public static final String WARMUP_FAILED = "events.warmup_failed";
   /** Events lost: their publish failed and sale:retry was unavailable too. */
   public static final String LOST = "events.lost";
@@ -56,7 +59,7 @@ public final class EventDelivery {
       sink.warmUp();
     } catch (RuntimeException e) {
       warmUpFailed.increment();
-      LOG.warn("Kafka producer warm-up failed, the first sends pay for it: {}", e.toString());
+      LOG.warn("Kafka warm-up failed, the first sends pay for it: {}", e.toString());
     }
   }
 

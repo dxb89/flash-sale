@@ -7,7 +7,8 @@ post-run checks.
 
 - **Machine:** one laptop, a 13th Gen Intel Core i5-13420H (6 cores visible) with 30 GB of RAM, Linux 7.0, rootless
   Docker 29.8.
-- **Stack:** the whole stack and the load generator share it: 3 sale-api, 2 waiting-room, 1 order-service.
+- **Stack:** the whole stack and the load generator share it: 3 sale-api, 2 waiting-room, and 2 order-service as
+  SPEC.md scales it. The M7 runs below had 1 order-service (the scale command missed it); the M8 runs have 2.
 - **Load generator:** k6 2.4.0 in Compose's `k6` service, capped at 2 cores (`GOMAXPROCS=2`) and 8 GB.
 - **Path:** k6 reaches the gateway on the Compose network, not through the host port, which rootless Docker forwards
   in user space.
@@ -76,6 +77,36 @@ The warm-up can't warm the stock gate itself without selling stock, so the sell-
 | redis | 10% | 9 MB |
 | postgres | 17% | 46 MB |
 | k6 | 245% | 4.8 GB |
+
+## On the M8 stack (2026-11-27)
+
+The same run with M8's observability running beside it (Prometheus, Grafana, the gateway log exporter, trace ids,
+the per-replica cap): `loadtest/run.sh` exit 0.
+
+| p99 at the gateway | `GET /sale` | `GET /queue/status` | `POST /sale/reserve` |
+| --- | --- | --- | --- |
+| M8 stack, final code (2 order-service) | 0 ms | 40 ms | 221 ms (max 467 ms) |
+| M8 stack, 1 order-service | 0 ms | 24 ms | 140 ms (max 300 ms) |
+| M8 stack, 1 order-service, a run before | 0 ms | 28 ms | 115 ms (max 238 ms) |
+| M8 stack, 1 order-service, an earlier run | 0 ms | 24 ms | 109 ms (max 441 ms) |
+
+- **Volume:** 794,383 requests in the final run, with no unexpected answer. 100 paid. Every post-run check passed,
+  the DLQ empty among them.
+- **Found on the way there:** two earlier runs on this stack went over N5 for reserve (379 and 408 ms), and one had 73
+  pays answered 503.
+  - **Grafana's plugin downloads.** About a minute after a fresh start, Grafana 13 downloaded and installed plugins from
+    grafana.com: an update of its Prometheus source, and five apps. That took most of a core, during exactly the
+    sell-out. The downloads are now off (`GF_PLUGINS_PREINSTALL_DISABLED`, `..._AUTO_UPDATE`), and Grafana peaked at
+    6% of a core in the run above. With Grafana and Prometheus stopped, reserve's p99 had been 221 ms. A 15 s scrape
+    interval didn't help, so the scrapes weren't the cost.
+  - **The cluster id fetch.** Traced Kafka sends make the template fetch the cluster id once, under a lock, through a
+    new admin client. At the sell-out, every send waited on that fetch. The event delivery's warm-up, before traffic,
+    now fetches it (a failure counts as a failed warm-up).
+  - **The journey's joins.** A failed join now retries as the same user after 1 to 3 s, as on the sale page. It used
+    to end the user and start a new one at once, a storm of joins whenever the queue failed. A user retries until the
+    run ends.
+  - **The stats log.** `loadtest/out/stats.log` now records every container's CPU each run. That is what showed
+    Grafana.
 
 ## Cold start (the same run without the warm-up)
 

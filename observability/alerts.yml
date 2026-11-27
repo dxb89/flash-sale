@@ -1,0 +1,181 @@
+# Alert rules (M8). Each names its runbook section (CLAUDE.md, Conventions). Prometheus evaluates them; with no
+# Alertmanager they show as firing in Prometheus and Grafana. scripts/check-alerts.sh checks and unit-tests them
+# (alerts.test.yml).
+#
+# Thresholds here are operating policy, not lab numbers to tune: a job is stale after missing about ten of its runs,
+# a burst is a rate a real user can't produce through the sale page.
+groups:
+  - name: jobs
+    rules:
+      # Every periodic job exports when it last completed (CLAUDE.md, Conventions). The admitter, sweeper and retry
+      # republishers run every second or faster; the reconciler every 30 s.
+      - alert: AdmitterStale
+        expr: time() - waiting_room_admitter_last_completed_seconds > 10
+        for: 30s
+        labels: {severity: page}
+        annotations:
+          summary: "The admitter on {{ $labels.instance }} has not completed for over 10 s: the queue stops moving."
+          runbook_url: docs/RUNBOOK.md#a-periodic-job-is-stale
+      - alert: SweeperStale
+        expr: time() - order_service_sweeper_last_completed_seconds > 10
+        for: 30s
+        labels: {severity: page}
+        annotations:
+          summary: "The sweeper on {{ $labels.instance }} has not completed for over 10 s: expired holds keep units."
+          runbook_url: docs/RUNBOOK.md#a-periodic-job-is-stale
+      - alert: RetryRepublisherStale
+        expr: >-
+          time() - sale_api_retry_republisher_last_completed_seconds > 10
+          or time() - order_service_retry_republisher_last_completed_seconds > 10
+        for: 30s
+        labels: {severity: page}
+        annotations:
+          summary: "The retry republisher on {{ $labels.instance }} has not completed for over 10 s."
+          runbook_url: docs/RUNBOOK.md#a-periodic-job-is-stale
+      - alert: ReconcilerStale
+        expr: time() - order_service_reconciler_last_completed_seconds > 90
+        for: 30s
+        labels: {severity: page}
+        annotations:
+          summary: "The reconciler on {{ $labels.instance }} has not completed for over 90 s (three passes)."
+          runbook_url: docs/RUNBOOK.md#a-periodic-job-is-stale
+
+  - name: services
+    rules:
+      - alert: ServiceDown
+        expr: up == 0
+        for: 30s
+        labels: {severity: page}
+        annotations:
+          summary: "{{ $labels.service }} at {{ $labels.instance }} has not answered a scrape for 30 s."
+          runbook_url: docs/RUNBOOK.md#a-service-is-down
+      # One rule per service: absent() keeps no labels from a comparison, so each names its service itself.
+      - alert: ServiceGone
+        expr: absent(up{service="waiting-room"} == 1)
+        for: 30s
+        labels: {severity: page, service: waiting-room}
+        annotations:
+          summary: "No replica of waiting-room is up."
+          runbook_url: docs/RUNBOOK.md#a-service-is-down
+      - alert: ServiceGone
+        expr: absent(up{service="sale-api"} == 1)
+        for: 30s
+        labels: {severity: page, service: sale-api}
+        annotations:
+          summary: "No replica of sale-api is up."
+          runbook_url: docs/RUNBOOK.md#a-service-is-down
+      - alert: ServiceGone
+        expr: absent(up{service="order-service"} == 1)
+        for: 30s
+        labels: {severity: page, service: order-service}
+        annotations:
+          summary: "No replica of order-service is up."
+          runbook_url: docs/RUNBOOK.md#a-service-is-down
+      - alert: ServiceGone
+        expr: absent(up{service="gateway"} == 1)
+        for: 30s
+        labels: {severity: page, service: gateway}
+        annotations:
+          summary: "No replica of gateway is up."
+          runbook_url: docs/RUNBOOK.md#a-service-is-down
+
+      # A replica fewer than this service had at any point in the last 10 minutes: a killed or crashed replica leaves
+      # Docker's DNS, and so Prometheus's targets, before ServiceDown's 30 s. A deliberate scale-down fires it too,
+      # for 10 minutes.
+      - alert: ReplicaLost
+        expr: count by (service) (up == 1) < max_over_time(count by (service) (up == 1)[10m:1m])
+        for: 1m
+        labels: {severity: page}
+        annotations:
+          summary: "{{ $labels.service }} has fewer replicas up than it had in the last 10 minutes."
+          runbook_url: docs/RUNBOOK.md#a-service-is-down
+
+  - name: sale
+    rules:
+      - alert: StockInvariantBroken
+        expr: max(order_service_invariant_drift) != 0
+        for: 1m
+        labels: {severity: page}
+        annotations:
+          summary: "stock + holds + paid differs from SALE_STOCK by {{ $value }} (Invariant 1)."
+          runbook_url: docs/RUNBOOK.md#the-stock-invariant-is-broken
+      - alert: StockGateUnreachable
+        expr: sum(increase(sale_api_view_stale_total[1m])) > 0
+        labels: {severity: page}
+        annotations:
+          summary: "sale-api could not read the stock from Redis: reserves fail closed, views show the last stock."
+          runbook_url: docs/RUNBOOK.md#redis-is-down
+      - alert: EventsLost
+        expr: sum(increase(events_lost_total[5m])) > 0
+        labels: {severity: ticket}
+        annotations:
+          summary: "An event was lost with no retry left; the reconciler recreates the record within about 60 s."
+          runbook_url: docs/RUNBOOK.md#events-were-lost
+      - alert: ReconcilerRepairFailing
+        expr: sum(increase(order_service_reconciler_repair_failed_total[10m])) > 0
+        labels: {severity: ticket}
+        annotations:
+          summary: "The reconciler could not repair a gap between Redis and Postgres."
+          runbook_url: docs/RUNBOOK.md#the-record-and-redis-disagree
+
+  - name: pipeline
+    rules:
+      - alert: DeadLettered
+        expr: sum(increase(order_service_events_dead_lettered_total[5m])) > 0
+        labels: {severity: ticket}
+        annotations:
+          summary: "An event went to flash-sale.orders.dlq (docs/SECURITY.md, class 10: any DLQ message)."
+          runbook_url: docs/RUNBOOK.md#an-event-went-to-the-dlq
+      - alert: ConsumerLagging
+        expr: max(order_service_consumer_backlog) > 1000
+        for: 2m
+        labels: {severity: page}
+        annotations:
+          summary: "The record consumer is {{ $value | humanize }} events behind: Postgres is slow or down."
+          runbook_url: docs/RUNBOOK.md#postgres-is-down
+
+  - name: edge
+    rules:
+      # The gateway's metrics come over syslog, which nginx resolves once: if the exporter moves, they stop arriving
+      # and every edge alert goes quiet. Compose's healthcheck hits /healthz every 5 s, a heartbeat in the metrics.
+      - alert: GatewayMetricsMissing
+        expr: >-
+          sum(rate(gateway_http_response_count_total{route="healthz"}[1m])) == 0
+          or absent(gateway_http_response_count_total{route="healthz"})
+        for: 1m
+        labels: {severity: page}
+        annotations:
+          summary: "No requests from the gateway reach its metrics: the edge alerts can't fire."
+          runbook_url: docs/RUNBOOK.md#the-gateways-metrics-stopped
+      # docs/SECURITY.md, class 10: bursts of 401 and 429 are alerted on.
+      - alert: UnauthorizedBurst
+        expr: sum(rate(gateway_http_response_count_total{status="401"}[1m])) > 20
+        for: 1m
+        labels: {severity: ticket}
+        annotations:
+          summary: "{{ $value | humanize }} answers 401 a second at the gateway: someone is trying tokens."
+          runbook_url: docs/RUNBOOK.md#a-burst-of-401-or-429
+      - alert: RateLimitedBurst
+        expr: sum(rate(gateway_http_response_count_total{status="429"}[1m])) > 50
+        for: 1m
+        labels: {severity: ticket}
+        annotations:
+          summary: "{{ $value | humanize }} answers 429 a second at the gateway: a client is over its per-IP limit."
+          runbook_url: docs/RUNBOOK.md#a-burst-of-401-or-429
+      - alert: GatewayErrors
+        expr: sum(rate(gateway_http_response_count_total{status=~"5.."}[1m])) > 1
+        for: 1m
+        labels: {severity: page}
+        annotations:
+          summary: "{{ $value | humanize }} answers 5xx a second at the gateway."
+          runbook_url: docs/RUNBOOK.md#a-service-is-down
+      # N5 (SPEC.md), judged at the gateway (CLAUDE.md, Rulings).
+      - alert: ReserveSlow
+        expr: >-
+          histogram_quantile(0.99,
+            sum by (le) (rate(gateway_http_response_time_seconds_hist_bucket{route="reserve"}[5m]))) > 0.3
+        for: 5m
+        labels: {severity: ticket}
+        annotations:
+          summary: "Reserve's p99 at the gateway is {{ $value | humanizeDuration }}, over N5's 300 ms."
+          runbook_url: docs/RUNBOOK.md#reserve-is-slow

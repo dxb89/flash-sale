@@ -12,13 +12,15 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Stands in for order-service's /internal/pay (another deployable, so sale-api tests answer for it): replies with
- * the status and body a test sets, optionally after a delay, and counts the calls and the last Authorization header.
+ * the status and body a test sets, optionally after a delay, and counts the calls and keeps the last Authorization
+ * and traceparent headers.
  */
 public final class OrderServiceStub implements AutoCloseable {
 
   private final HttpServer server;
   private final AtomicInteger calls = new AtomicInteger();
   private final AtomicReference<String> lastAuthorization = new AtomicReference<>();
+  private final AtomicReference<String> lastTraceparent = new AtomicReference<>();
   private volatile int status = 200;
   private volatile String body = "{}";
   private volatile Duration delay = Duration.ZERO;
@@ -32,6 +34,7 @@ public final class OrderServiceStub implements AutoCloseable {
     server.createContext("/internal/pay", exchange -> {
       calls.incrementAndGet();
       lastAuthorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+      lastTraceparent.set(exchange.getRequestHeaders().getFirst("traceparent"));
       try {
         Thread.sleep(delay);
       } catch (InterruptedException e) {
@@ -64,6 +67,10 @@ public final class OrderServiceStub implements AutoCloseable {
 
   public String lastAuthorization() {
     return lastAuthorization.get();
+  }
+
+  public String lastTraceparent() {
+    return lastTraceparent.get();
   }
 
   @Override

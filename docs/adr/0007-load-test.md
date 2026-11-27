@@ -1,7 +1,8 @@
 # 7. The load test: one machine, one IP, latency judged at the edge
 
 Date: 2026-11-27
-Status: Accepted
+Status: Accepted; since M8 the measured order counts each user's first reservation, and the chaos run reports it
+without judging it (docs/CHAOS.md)
 
 ## Context
 

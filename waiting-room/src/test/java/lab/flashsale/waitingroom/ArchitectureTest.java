@@ -25,8 +25,15 @@ class ArchitectureTest {
       .whereLayer("Port").mayOnlyBeAccessedByLayers("Service", "Adapter")
       .whereLayer("Adapter").mayOnlyBeAccessedByLayers("Config");
 
+  /** Domain values (records every layer may use) depend on no layer above them. */
+  @ArchTest
+  static final ArchRule domainDependsOnNoLayer = noClasses()
+      .that().resideInAPackage("..domain..")
+      .should().dependOnClassesThat().resideInAnyPackage("..entry..", "..config..", "..service..", "..port..",
+          "..adapter..");
+
   @ArchTest
   static final ArchRule servicesAndPortsStayFreeOfFrameworks = noClasses()
-      .that().resideInAnyPackage("..service..", "..port..")
+      .that().resideInAnyPackage("..domain..", "..service..", "..port..")
       .should().dependOnClassesThat().resideInAnyPackage("org.springframework..", "io.lettuce..");
 }

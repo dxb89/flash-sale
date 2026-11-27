@@ -6,6 +6,7 @@ import java.time.Instant;
 import lab.flashsale.common.token.Token;
 import lab.flashsale.common.token.TokenSigner;
 import lab.flashsale.common.token.TokenType;
+import lab.flashsale.waitingroom.domain.QueueLevels;
 import lab.flashsale.waitingroom.port.QueueStore;
 
 /** The waiting room: hands out queue positions, admits users in position order, and issues their tokens. */
@@ -59,6 +60,11 @@ public final class QueueService {
   /** Passes for a valid access token; throws {@link InvalidTokenException} otherwise. */
   public void verifyAccess(String accessToken) {
     signer.verify(accessToken, TokenType.ACCESS, clock.instant()).orElseThrow(InvalidTokenException::new);
+  }
+
+  /** How many are waiting and how far admission has got, for the metrics. */
+  public QueueLevels levels() {
+    return store.levels();
   }
 
   /** One admission step, if no other instance ran one this tick. */

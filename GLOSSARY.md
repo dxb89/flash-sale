@@ -5,8 +5,9 @@ The domain words. Use them as written in code, tests and docs.
 - **Sale stock** (`SALE_STOCK`): the fixed number of units on sale.
 - **Stock** (`sale:stock`): units neither held nor paid for, as Redis counts them.
 - **Stock gate**: the reserve Lua script, the one place that decides whether a user gets a unit.
-- **Gateway**: the Nginx edge, the only service with a host port: it serves the sale page, routes `/queue/*` and
-  `/sale*`, caches `GET /sale`, rate limits per IP and checks access tokens.
+- **Gateway**: the Nginx edge, the only service with a host port for users (Grafana has the one other, on localhost):
+  it serves the sale page, routes `/queue/*` and `/sale*`, caches `GET /sale`, rate limits per IP and checks access
+  tokens.
 - **Sale page**: the static page the gateway serves, which joins, waits, reserves and pays through the gateway.
 - **Queue position**: a user's place in the waiting room, from `INCR wr:seq`; a rejoin keeps it.
 - **Admitted cursor** (`wr:admitted`): the highest queue position allowed to reserve. Only moves forward.

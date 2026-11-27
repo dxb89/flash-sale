@@ -14,12 +14,13 @@ Java 21, Spring Boot 4.2, Redis, Kafka (KRaft) and Postgres on Docker Compose. `
 ```bash
 ./mvnw verify                      # build and run the tests
 docker compose up --build -d       # the full stack; wait until `docker compose ps` shows every service healthy
+docker compose up --build -d --scale sale-api=3 --scale waiting-room=2 --scale order-service=2  # as SPEC.md scales it
 docker compose down                # stop (add -v to delete the Redis, Postgres and Kafka volumes)
 ```
 
 Open the sale page at <http://localhost:8080> (`GATEWAY_PORT` if 8080 is taken on your machine; it listens on this
-machine only unless `GATEWAY_BIND` says otherwise). The gateway is the only service with a host port; check another
-service from inside the network, for example
+machine only unless `GATEWAY_BIND` says otherwise). The gateway and Grafana (on this machine only, Observability)
+are the only services with a host port; check another service from inside the network, for example
 `docker compose exec sale-api curl -s localhost:8082/actuator/health`. <!-- gitleaks:allow (a port and a path) -->
 
 ## Services
@@ -32,10 +33,13 @@ service from inside the network, for example
 | `redis` | 6379 | Stock gate and queue state (`appendfsync always`) |
 | `postgres` | 5432 | Durable record |
 | `kafka` | 9092 | Event pipeline; `kafka-init` creates `flash-sale.orders` and `flash-sale.orders.dlq` (12 partitions) |
+| `gateway-metrics` | 4040 (syslog on 5531/udp) | The gateway's access log as Prometheus metrics |
+| `prometheus` | 9090 | Scrapes every replica, evaluates the alert rules |
+| `grafana` | 3000, published on 127.0.0.1 | The dashboard |
 
 ## Gateway
 
-Nginx (`nginxinc/nginx-unprivileged:1.27.5-alpine`, non-root), config in `gateway/default.conf.template`, sale page in
+Nginx (`nginxinc/nginx-unprivileged:1.30.6-alpine`, non-root), config in `gateway/default.conf.template`, sale page in
 `gateway/static/`. It serves the page and routes:
 
 | Path | Goes to | At the edge |
@@ -52,9 +56,9 @@ to read the answer, and the services' own error bodies pass through unchanged. C
 
 ## Load test
 
-`loadtest/run.sh` runs the M7 load test: a fresh stack from empty volumes (3 sale-api, 2 waiting-room), then the k6
-journey (`loadtest/journey.js`), then the checks. It takes about six minutes and exits 1 if anything fails. Results
-and how to read them: `loadtest/RESULTS.md`; the method: `docs/adr/0007-load-test.md`.
+`loadtest/run.sh` runs the M7 load test: a fresh stack from empty volumes (3 sale-api, 2 waiting-room, 2
+order-service), then the k6 journey (`loadtest/journey.js`), then the checks. It takes about six minutes and exits 1
+if anything fails. Results and how to read them: `loadtest/RESULTS.md`; the method: `docs/adr/0007-load-test.md`.
 
 - **The journey:** a 45 s warm-up of users who never touch the stock, then users ramping to 10,000. Each of these
   joins, then every 1 to 3 s looks at the sale and polls their place; once admitted and the sale is live, they
@@ -62,13 +66,44 @@ and how to read them: `loadtest/RESULTS.md`; the method: `docs/adr/0007-load-tes
 - **The limits:** every virtual user shares one IP, so the script raises the gateway's per-IP rates and bursts.
 - **k6:** runs in the Compose service `k6` (profile `loadtest`, 2 cores), straight to the gateway.
 - **The checks:** `loadtest/check-invariants.sh` checks Redis and Postgres: paid never past `SALE_STOCK`, stock never
-  negative, one reservation per user at a time and one order each, and queue order (exact for admission, within the
-  delay of polling for reservation order). `loadtest/edge-latency.sh` checks N5 at the gateway: p99 under 100 ms for
-  `GET /sale` and `GET /queue/status`, under 300 ms for reserve. k6's latency thresholds are reported, as the client's
-  view; its others (no unexpected answer, no negative stock seen) must hold.
+  negative, one reservation per user at a time and one order each, an empty DLQ, and queue order (exact for admission,
+  within the delay of polling for reservation order). `loadtest/edge-latency.sh` checks N5 at the gateway: p99 under
+  100 ms for `GET /sale` and `GET /queue/status`, under 300 ms for reserve. k6's latency thresholds are reported, as
+  the client's view; its others (no unexpected answer, no negative stock seen) must hold.
 
 Env for the run: `PEAK_VUS` (10000), `RAMP` (60s), `HOLD` (120s), `WARMUP` (45s; `0s` for a cold start). The k6
 output stays in `loadtest/out/`.
+
+## Observability
+
+- **Dashboard:** Grafana at <http://localhost:3000> (`GRAFANA_PORT`; on this machine only), dashboard "Flash sale",
+  readable without a login; the admin login is `admin` with `GRAFANA_ADMIN_PASSWORD`. It shows:
+  - the sale: stock left, reserves by outcome, the queue and admission rate, the stock invariant's drift;
+  - the edge, from the gateway's own log: answers by status, the share stopped before sale-api (N3), p99 per route
+    (N5);
+  - the pipeline: consumer lag, dead letters, lost and retried events;
+  - health: replicas up, seconds since each periodic job completed, firing alerts;
+  - chaos actions, as red marks.
+- **Metrics:** each service serves them at `/actuator/prometheus` (not routed by the gateway); Prometheus scrapes every
+  replica, found through Docker's DNS, every 5 s. The gateway sends its access log over syslog to `gateway-metrics`
+  (prometheus-nginxlog-exporter), which serves it as `gateway_http_response_*` by route name, status and cache status.
+- **Alerts:** rules in `observability/alerts.yml`, each naming its section of `docs/RUNBOOK.md`: a stale periodic job,
+  a service down or a replica lost, the stock invariant broken, Redis unreachable, lost events, failed repairs, any
+  DLQ message, consumer lag, bursts of 401 and 429, gateway 5xx, reserve's p99 over 300 ms, the gateway's metrics
+  stopping. They show in Grafana's alert list; there is no Alertmanager. `scripts/check-alerts.sh` checks them and
+  runs their unit tests (no stack needed).
+- **Tracing:** every request gets a W3C trace id, carried from sale-api to order-service and in Kafka record headers
+  (`traceparent`), and printed on every log line, so `docker compose logs sale-api order-service | grep <traceId>`
+  follows one reserve or payment through. The gateway drops a client's own `traceparent`, so a trace starts at the
+  first service. Spans aren't exported: there is no tracing server.
+
+## Chaos
+
+`loadtest/chaos.sh` runs the k6 journey at the design target's stock with slow admission (`SALE_STOCK=10000`,
+`ADMIT_PER_SEC=50`), so units keep selling, and meanwhile restarts redis, kills one sale-api replica and starts it
+again, and pauses postgres for 30 s. Each action is marked on the dashboard. After each, it checks the stock
+invariant from one atomic Redis read, and after the run every post-run check. It exits 1 if any fails. What
+happened and what was fixed: `docs/CHAOS.md`; how to recover from each outage: `docs/RUNBOOK.md`.
 
 ## Waiting room API
 
@@ -166,6 +201,9 @@ changed it).
 | `GATEWAY_BURST_QUEUE` | 20 | `gateway`: `/queue/*` requests one IP may send over its rate at once (nginx counts per millisecond, so also the most it gets through in one) |
 | `GATEWAY_BURST_RESERVE` | 5 | `gateway`: the same for reserve and pay |
 | `GATEWAY_BURST_SALE` | 40 | `gateway`: the same for `GET /sale` |
+| `GATEWAY_MAX_CONNS` | 256 | `gateway`: requests one waiting-room or sale-api replica gets at once; past that on every replica, 503 `unavailable` at the edge |
+| `GRAFANA_PORT` | 3000 | `grafana`: the host port it publishes, on 127.0.0.1 only |
+| `GRAFANA_ADMIN_PASSWORD` | lab-only value in `docker-compose.yml` | `grafana`: the `admin` login; the dashboard itself is readable without one |
 | `ORDER_SERVICE_URL` | `http://order-service:8083` | `sale-api`: where `POST /sale/pay` forwards to |
 | `PAYMENT_DELAY_MS` | 200 | `order-service`: how long each mock charge takes |
 | `PAYMENT_FAILURE_RATE` | 0.05 | `order-service`: share of mock charges declined (0 to 1) |

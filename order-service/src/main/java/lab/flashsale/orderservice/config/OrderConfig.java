@@ -32,6 +32,7 @@ import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.kafka.core.KafkaAdmin;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -82,7 +83,9 @@ public class OrderConfig {
   }
 
   @Bean
-  EventDelivery eventDelivery(KafkaTemplate<String, String> kafka, StringRedisTemplate redis, MeterRegistry meters) {
+  EventDelivery eventDelivery(KafkaTemplate<String, String> kafka, KafkaAdmin kafkaAdmin, StringRedisTemplate redis,
+      MeterRegistry meters) {
+    kafka.setKafkaAdmin(kafkaAdmin); // set now, so the warm-up before traffic can fetch the cluster id
     return new EventDelivery(new KafkaEventSink(kafka), new RedisRetryList(redis), meters);
   }
 

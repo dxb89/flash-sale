@@ -108,10 +108,12 @@ export function warmup() {
 
 export default function () {
   const user = `lt-${RUN}-${exec.vu.idInTest}-${exec.vu.iterationInScenario}`;
-  const joined = call('join', 'POST', '/queue/join', { 'X-User-Id': user });
-  const queueToken = field(joined, 'token');
-  if (!queueToken) {
-    return;
+  // A failed join is tried again by the same person after a pause, as on the sale page ("Could not join."); a rejoin
+  // keeps the position.
+  let queueToken = field(call('join', 'POST', '/queue/join', { 'X-User-Id': user }), 'token');
+  while (!queueToken) {
+    sleep(1 + Math.random() * 2);
+    queueToken = field(call('join', 'POST', '/queue/join', { 'X-User-Id': user }), 'token');
   }
   let access = null;
   let done = false;

@@ -2,6 +2,7 @@ package lab.flashsale.orderservice.entry;
 
 import lab.flashsale.common.Topics;
 import lab.flashsale.common.event.EventCodec;
+import lab.flashsale.orderservice.domain.RecordConsumer;
 import lab.flashsale.orderservice.service.EventRecorder;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
@@ -13,15 +14,13 @@ import org.springframework.stereotype.Component;
 @Component
 public class OrderEventListener {
 
-  public static final String ID = "order-writers";
-
   private final EventRecorder recorder;
 
   public OrderEventListener(EventRecorder recorder) {
     this.recorder = recorder;
   }
 
-  @KafkaListener(id = ID, groupId = ID, topics = Topics.ORDERS)
+  @KafkaListener(id = RecordConsumer.GROUP, groupId = RecordConsumer.GROUP, topics = Topics.ORDERS)
   public void onEvent(String value) {
     recorder.record(EventCodec.decode(value));
   }

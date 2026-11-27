@@ -9,11 +9,21 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import lab.flashsale.common.RedisKeys;
+import lab.flashsale.common.Topics;
+import lab.flashsale.common.event.EventCodec;
 import lab.flashsale.common.token.Token;
 import lab.flashsale.common.token.TokenSigner;
 import lab.flashsale.common.token.TokenType;
 import lab.flashsale.saleapi.support.StackContainers;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.common.header.Header;
+import org.apache.kafka.common.serialization.StringDeserializer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -23,6 +33,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.test.annotation.DirtiesContext;
+import org.testcontainers.kafka.KafkaContainer;
 
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT,
     properties = {"sale.secret=" + SaleHttpTest.SECRET, "sale.order-service-url=http://localhost:1"})
@@ -36,6 +47,7 @@ class SaleHttpTest {
 
   @LocalServerPort int port;
   @Autowired StringRedisTemplate redis;
+  @Autowired KafkaContainer kafka;
 
   @BeforeEach
   void freshStock() {
@@ -61,6 +73,43 @@ class SaleHttpTest {
     assertThat(response.body()).contains("\"reservationId\":\"", "\"expiresAt\":\"");
     assertThat(redis.hasKey(RedisKeys.hold("alice"))).isTrue();
     assertThat(redis.hasKey(RedisKeys.hold("mallory"))).isFalse();
+  }
+
+  @Test
+  void theReservationEventCarriesTheRequestsTraceInATraceparentHeader() throws Exception {
+    String traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+    HttpResponse<String> response = http.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port
+            + "/sale/reserve")).POST(HttpRequest.BodyPublishers.noBody())
+        .header("Authorization", "Bearer " + accessToken("traced"))
+        .header("Idempotency-Key", "key-1")
+        .header("traceparent", "00-" + traceId + "-00f067aa0ba902b7-01").build(),
+        HttpResponse.BodyHandlers.ofString());
+    assertThat(response.statusCode()).isEqualTo(201);
+
+    assertThat(traceparentOfEventFor("traced")).startsWith("00-" + traceId + "-");
+  }
+
+  /** The traceparent header of the first event on the orders topic for the user, waiting up to 10 s. */
+  private String traceparentOfEventFor(String userId) {
+    Map<String, Object> config = Map.of(
+        ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, kafka.getBootstrapServers(),
+        ConsumerConfig.GROUP_ID_CONFIG, "test-" + UUID.randomUUID(),
+        ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest",
+        ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class,
+        ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
+    try (var consumer = new KafkaConsumer<String, String>(config)) {
+      consumer.subscribe(List.of(Topics.ORDERS));
+      long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+      while (System.nanoTime() < deadline) {
+        for (ConsumerRecord<String, String> record : consumer.poll(Duration.ofMillis(200))) {
+          if (EventCodec.decode(record.value()).userId().equals(userId)) {
+            Header header = record.headers().lastHeader("traceparent");
+            return header == null ? null : new String(header.value(), StandardCharsets.UTF_8);
+          }
+        }
+      }
+    }
+    throw new AssertionError("no event for " + userId);
   }
 
   @Test

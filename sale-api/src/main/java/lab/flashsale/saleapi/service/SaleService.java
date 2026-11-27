@@ -1,6 +1,7 @@
 package lab.flashsale.saleapi.service;
 
 import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
 import java.time.Duration;
@@ -31,6 +32,13 @@ public final class SaleService {
 
   /** Views answered with the last known stock because Redis failed. */
   public static final String STALE_VIEWS = "sale_api.view.stale";
+  /**
+   * Reserves by outcome (tag {@code outcome}): what the stock gate answered ({@link #outcome}), sold_out_local (the
+   * local sold-out flag answered), not_started, invalid_token, invalid_key, and error (the gate failed, fail closed).
+   */
+  public static final String RESERVES = "sale_api.reserves";
+  /** Units left in the stock gate, read at each scrape; NaN with Redis down. */
+  public static final String STOCK = "sale_api.stock";
 
   private static final Logger LOG = LoggerFactory.getLogger(SaleService.class);
 
@@ -40,6 +48,7 @@ public final class SaleService {
   private final Clock clock;
   private final SaleTerms terms;
   private final Counter staleViews;
+  private final MeterRegistry meters;
 
   private volatile Instant soldOutUntil = Instant.MIN;
   private volatile long lastKnownStock;
@@ -52,7 +61,22 @@ public final class SaleService {
     this.clock = clock;
     this.terms = terms;
     this.staleViews = meters.counter(STALE_VIEWS);
+    this.meters = meters;
     this.lastKnownStock = terms.stock();
+    Gauge.builder(STOCK, this, SaleService::stockForMetrics).register(meters);
+  }
+
+  private double stockForMetrics() {
+    try {
+      return gate.stock();
+    } catch (RuntimeException e) {
+      LOG.warn("stock unavailable for the metrics: {}", e.toString());
+      return Double.NaN;
+    }
+  }
+
+  private void count(String outcome) {
+    meters.counter(RESERVES, "outcome", outcome).increment();
   }
 
   /** Startup, before traffic: preloads the stock and warms up event delivery. */
@@ -94,22 +118,45 @@ public final class SaleService {
    */
   public Hold reserve(String accessToken, String idempotencyKey) {
     Instant now = clock.instant();
-    String userId = signer.verify(accessToken, TokenType.ACCESS, now).map(Token::subject)
-        .orElseThrow(InvalidTokenException::new);
-    IdempotencyKey key = new IdempotencyKey(idempotencyKey);
+    Optional<String> userId = signer.verify(accessToken, TokenType.ACCESS, now).map(Token::subject);
+    if (userId.isEmpty()) {
+      count("invalid_token");
+      throw new InvalidTokenException();
+    }
+    IdempotencyKey key;
+    try {
+      key = new IdempotencyKey(idempotencyKey);
+    } catch (InvalidIdempotencyKeyException e) {
+      count("invalid_key");
+      throw e;
+    }
     if (now.isBefore(terms.startAt())) {
+      count("not_started");
       throw new NotStartedException();
     }
     ReserveOutcome outcome;
-    if (now.isBefore(soldOutUntil)) {
-      // Only the gate's own answer arms the flag; a local sold_out must not extend it.
-      outcome = gate.priorClaim(userId, key.value()).orElseThrow(SoldOutException::new);
-    } else {
-      outcome = gate.reserve(userId, key.value(), UUID.randomUUID(), terms.holdTtl(), now);
+    try {
+      if (now.isBefore(soldOutUntil)) {
+        // Only the gate's own answer arms the flag; a local sold_out must not extend it.
+        Optional<ReserveOutcome> prior = gate.priorClaim(userId.get(), key.value());
+        if (prior.isEmpty()) {
+          count("sold_out_local");
+          throw new SoldOutException();
+        }
+        outcome = prior.get();
+      } else {
+        outcome = gate.reserve(userId.get(), key.value(), UUID.randomUUID(), terms.holdTtl(), now);
+      }
+    } catch (SoldOutException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      count("error");
+      throw e;
     }
+    count(outcome(outcome));
     return switch (outcome) {
       case ReserveOutcome.Reserved(Hold hold) -> {
-        events.publish(SaleEvent.of(userId, hold.reservationId(), now,
+        events.publish(SaleEvent.of(userId.get(), hold.reservationId(), now,
             new EventPayload.ReservationCreated(hold.expiresAt())));
         yield hold;
       }
@@ -120,6 +167,17 @@ public final class SaleService {
       }
       case ReserveOutcome.AlreadyHolds(var hold) -> throw new AlreadyReservedException(hold);
       case ReserveOutcome.AlreadyPaid() -> throw new AlreadyReservedException(Optional.empty());
+    };
+  }
+
+  /** The outcome tag for what the stock gate answered. */
+  static String outcome(ReserveOutcome outcome) {
+    return switch (outcome) {
+      case ReserveOutcome.Reserved r -> "reserved";
+      case ReserveOutcome.Replayed r -> "replayed";
+      case ReserveOutcome.SoldOut s -> "sold_out";
+      case ReserveOutcome.AlreadyHolds h -> "already_reserved";
+      case ReserveOutcome.AlreadyPaid p -> "already_reserved";
     };
   }
 }

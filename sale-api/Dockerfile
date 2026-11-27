@@ -18,5 +18,7 @@ FROM eclipse-temurin:21.0.13.1_2-jre-noble
 RUN useradd --system --no-create-home app
 USER app
 COPY --from=build /app.jar /app/app.jar
-ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75"
+# 60% of the container's memory for the heap, the rest for what lives outside it (metaspace, code, thread stacks,
+# network buffers). At 75%, waiting-room under a long queue grew past its 512 MB and was killed (M8, docs/CHAOS.md).
+ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=60"
 ENTRYPOINT ["java", "-jar", "/app/app.jar"]

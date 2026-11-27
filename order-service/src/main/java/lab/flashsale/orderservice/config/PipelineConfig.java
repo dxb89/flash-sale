@@ -1,9 +1,14 @@
 package lab.flashsale.orderservice.config;
 
 import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
+import java.time.Duration;
 import lab.flashsale.common.Topics;
 import lab.flashsale.common.event.InvalidEventException;
+import lab.flashsale.orderservice.adapter.KafkaBacklog;
+import lab.flashsale.orderservice.domain.RecordConsumer;
+import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.common.TopicPartition;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -11,6 +16,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.kafka.core.KafkaAdmin;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.listener.ConsumerRecordRecoverer;
 import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
@@ -30,6 +36,8 @@ public class PipelineConfig {
 
   /** Events sent to the DLQ. */
   public static final String DEAD_LETTERED = "order_service.events.dead_lettered";
+  /** Events on the orders topic the record's consumer group has yet to commit, from the broker. */
+  public static final String BACKLOG = "order_service.consumer.backlog";
 
   private static final Logger LOG = LoggerFactory.getLogger(PipelineConfig.class);
 
@@ -37,6 +45,18 @@ public class PipelineConfig {
   DefaultErrorHandler orderEventErrorHandler(KafkaTemplate<String, String> kafka, MeterRegistry meters) {
     return errorHandler(new DeadLetterPublishingRecoverer(kafka,
         (record, failure) -> new TopicPartition(Topics.ORDERS_DLQ, record.partition())), meters);
+  }
+
+  /**
+   * The consumer's backlog as a gauge, read from the broker at each scrape (NaN while Kafka can't say). Four calls of
+   * at most 500 ms each keep a scrape with Kafka down inside Prometheus's 5 s, so order-service doesn't look down too.
+   */
+  @Bean(destroyMethod = "close")
+  KafkaBacklog consumerBacklog(KafkaAdmin kafkaAdmin, MeterRegistry meters) {
+    var backlog = new KafkaBacklog(AdminClient.create(kafkaAdmin.getConfigurationProperties()),
+        RecordConsumer.GROUP, Topics.ORDERS, Duration.ofMillis(500));
+    Gauge.builder(BACKLOG, backlog, KafkaBacklog::eventsOrNaN).register(meters);
+    return backlog;
   }
 
   /** The policy, apart from where dead letters go, so a test can drive it directly. */

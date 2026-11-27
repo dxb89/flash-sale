@@ -17,3 +17,14 @@ waiting-room:
   secret: ${WR_SECRET:}
   admit-per-sec: ${ADMIT_PER_SEC:300}
   access-ttl: ${ACCESS_TTL_S:300}s
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # Only health and the metrics; the gateway routes neither (docs/SECURITY.md, class 2).
+        include: health,prometheus
+  tracing:
+    sampling:
+      # Every request gets a trace id for the logs; nothing is exported, so sampling costs no network.
+      probability: 1.0

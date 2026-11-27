@@ -1,0 +1,2 @@
+# Alerts live in Prometheus (observability/alerts.yml); Grafana provisions none of its own.
+apiVersion: 1

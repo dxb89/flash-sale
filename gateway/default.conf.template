@@ -18,25 +18,45 @@ proxy_cache_path /tmp/nginx-cache levels=1 keys_zone=sale_view:1m max_size=10m i
 
 # Named like the services: a location with its own proxy_set_header lines inherits none from the server, and then
 # nginx sends the upstream's name as Host, which must be a valid hostname (Tomcat rejects an underscore).
+# Each replica gets at most GATEWAY_MAX_CONNS requests at once (max_conns, counted across workers in the zone); past
+# that on every replica, the gateway answers 503 unavailable at once. A restarted replica then takes the backlog of
+# retrying users a slice at a time, instead of all at once until it runs out of memory (M8, docs/CHAOS.md).
 upstream waiting-room {
   zone waiting-room 64k;
-  server waiting-room:8081 resolve;
+  server waiting-room:8081 resolve max_conns=${GATEWAY_MAX_CONNS};
   keepalive 32;
 }
 
 upstream sale-api {
   zone sale-api 64k;
-  server sale-api:8082 resolve;
+  server sale-api:8082 resolve max_conns=${GATEWAY_MAX_CONNS};
   keepalive 32;
 }
 
 # The access log also records whether GET /sale came from the cache, and a stale view served while sale-api was down.
 log_format edge '$remote_addr [$time_local] "$request" $status $body_bytes_sent $request_time cache=$upstream_cache_status';
 
+# For the metrics (observability/nginxlog-exporter.yml): each request by route name, never by raw path, so a client
+# can't create new metric labels.
+map $uri $route {
+  default other;
+  / page;
+  ~^/(index\.html|app\.js|style\.css)$ page;
+  /healthz healthz;
+  /queue/join join;
+  /queue/status status;
+  /sale sale;
+  /sale/reserve reserve;
+  /sale/pay pay;
+}
+log_format metrics '$request_method $route $status $request_time $upstream_cache_status';
+
 server {
   listen 8080;
   # Buffered: a write per request to Docker's log pipe can block a worker, and every connection it serves (M7).
   access_log /var/log/nginx/access.log edge buffer=64k flush=1s;
+  # A copy over syslog (UDP: a lost line is a lost sample, never a blocked worker) to the metrics exporter.
+  access_log syslog:server=gateway-metrics:5531,tag=nginx,nohostname metrics;
   server_tokens off;
 
   # Small requests only, and no slow clients holding connections (docs/SECURITY.md, class 3).
@@ -53,6 +73,10 @@ server {
   proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
   proxy_connect_timeout 2s;
   proxy_send_timeout 5s;
+  # A trace starts at the first service, never at the client: a client's own traceparent would choose the trace ids its
+  # requests are logged under (end-of-M8 audit, G4). /_verify sets its own headers, so it drops them again.
+  proxy_set_header traceparent "";
+  proxy_set_header tracestate "";
   proxy_read_timeout 10s;
 
   include /etc/nginx/snippets/security-headers.conf;
@@ -64,7 +88,9 @@ server {
   error_page 500 502 503 504 = @unavailable;
 
   location = /healthz {
-    access_log off;
+    # Not in the access log, but in the metrics: Compose's checks every 5 s are the heartbeat that shows the
+    # gateway's metrics still arrive (alert GatewayMetricsMissing).
+    access_log syslog:server=gateway-metrics:5531,tag=nginx,nohostname metrics;
     default_type text/plain;
     return 200 "ok\n";
   }
@@ -89,8 +115,8 @@ server {
     proxy_cache_key $uri; # not the query string: ?x=1, ?x=2... would each miss and reach sale-api
     proxy_cache_valid 200 1s;
     proxy_cache_lock on;                           # one request to sale-api per expiry, however many wait
-    # sale-api slow or down: the last view, not an error. shortcut: such a stale answer is only logged (cache=STALE in
-    # the access log) and shown in X-Cache; it is counted once the gateway exports metrics (M8).
+    # sale-api slow or down: the last view, not an error. Each one is logged (cache=STALE) and counted in the gateway's
+    # metrics (gateway_http_response_count_total{cache="STALE"}, on the dashboard's "Stale views").
     proxy_cache_use_stale updating error timeout;
     # X-Cache stays public: the load test (M7) measures from it how much traffic the edge absorbs (SPEC.md, N3).
     add_header X-Cache $upstream_cache_status always;
@@ -126,6 +152,8 @@ server {
     proxy_set_header Connection "";                # keep the connection to waiting-room alive
     proxy_set_header Content-Length "";
     proxy_set_header Authorization $http_authorization;
+    proxy_set_header traceparent "";
+    proxy_set_header tracestate "";
   }
 
   location @invalid_token {

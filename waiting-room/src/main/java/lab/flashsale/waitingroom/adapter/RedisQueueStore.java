@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.OptionalLong;
 import lab.flashsale.common.RedisKeys;
 import lab.flashsale.waitingroom.port.QueueStore;
+import lab.flashsale.waitingroom.domain.QueueLevels;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
 
@@ -37,6 +38,17 @@ public final class RedisQueueStore implements QueueStore {
   public long admitted() {
     String cursor = redis.opsForValue().get(RedisKeys.ADMITTED);
     return cursor == null ? 0 : Long.parseLong(cursor);
+  }
+
+  @Override
+  public QueueLevels levels() {
+    List<String> values = redis.opsForValue().multiGet(List.of(RedisKeys.QUEUE_SEQ, RedisKeys.ADMITTED));
+    return new QueueLevels(parse(values, 0), parse(values, 1));
+  }
+
+  private static long parse(List<String> values, int index) {
+    String value = values == null ? null : values.get(index);
+    return value == null ? 0 : Long.parseLong(value);
   }
 
   @Override

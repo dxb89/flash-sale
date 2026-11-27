@@ -11,7 +11,7 @@
 | M5 Kafka to Postgres pipeline | done (merged 2026-11-27) | see below |
 | M6 Edge gateway | done (merged 2026-11-27) | see below |
 | M7 Load test and invariants | done (merged 2026-11-27) | see below |
-| M8 Observability and chaos | not started | |
+| M8 Observability and chaos | check passed, in review | see below |
 
 ## M1 verification (2026-11-26)
 
@@ -71,7 +71,7 @@
 
 - Check: every test that touches stock ends with stock + active holds + paid = the sale stock (an `@AfterEach` in
   `RedisHoldStoreTest`, `PaymentServiceTest` and `PaymentHttpTest`); `./mvnw verify` green: 37 tests in `common`, 48
-  in `waiting-room`, 68 in `sale-api`, 44 in `order-service`; the order-service suite passed 5 runs in a row. Two full
+  in `waiting-room`, 61 in `sale-api`, 44 in `order-service`; the order-service suite passed 5 runs in a row. Two full
   runs started straight after those 5 failed before any test ran, at container startup (`testcontainers/ryuk`, then
   `apache/kafka`); the reruns on an idle Docker passed.
 - The prompt's four tests: payment success (unit sold, `order.paid`, stock untouched); payment failure returns the
@@ -130,7 +130,7 @@
   cold-start duplicates from order-service's sweeper burst, all skipped. Earlier runs of the same Check, before the
   review fixes, matched too (50 and 55 paid); one logged a reconciler release ignored as stale, the safe side of
   reading Postgres first.
-- `./mvnw verify` green: 37 tests in `common`, 48 in `waiting-room`, 68 in `sale-api`, 84 in `order-service`.
+- `./mvnw verify` green: 37 tests in `common`, 48 in `waiting-room`, 61 in `sale-api`, 84 in `order-service`.
 - The prompt's four tests, through the real listener container, Kafka and Postgres (`PipelineTest`): a duplicate
   delivery is applied once; an out-of-order event is ignored (`EventRecorderTest`, plus every stale move in
   `TransitionsTest`); a poison message lands in the DLQ and the next event is still recorded; stopping the consumer
@@ -180,7 +180,7 @@
   sale-api stopped, `GET /sale` answered 200 from the cache, `X-Cache: STALE`, logged `cache=STALE`; ten pays with a
   valid token opened no new connection to waiting-room (keep-alive held), while rejected tokens still close some (not
   a hot path).
-- `./mvnw verify` green: 39 tests in `common` (with the new `ComposeFileTest`), 48 in `waiting-room`, 68 in
+- `./mvnw verify` green: 39 tests in `common` (with the new `ComposeFileTest`), 48 in `waiting-room`, 61 in
   `sale-api`, 86 in `order-service`. `ComposeFileTest` failed when sale-api was given a published port.
 - Found on the way: the token check's subrequest went out as the original POST, and with a Host header `waiting_room`
   that Tomcat rejects (a location with its own `proxy_set_header` lines inherits none from the server, so nginx sends
@@ -282,7 +282,7 @@
   the waiting room stopped, or the admitter moves the cursor on), a second active reservation for a paid user, a
   reserving user's position removed (the queue and order checks), and a queue-order tolerance of 30 against 290
   positions out of order. `run.sh` failed on a summary with the stock threshold crossed; `edge-latency.sh` failed with
-  a 200 ms reserve limit against the cold run's 226 ms. `./mvnw verify` green (39, 48, 68, 86 tests);
+  a 200 ms reserve limit against the cold run's 226 ms. `./mvnw verify` green (39, 48, 61, 86 tests);
   `ComposeFileTest` covers the k6 service. `scripts/check-gateway.sh` passes all 15 checks at the default limits on
   the final code.
 - Publish wait: on a cold run, 8 of 210 events (4%) were not confirmed within the 100 ms reserve waits; they were
@@ -293,29 +293,155 @@
   wrong); k6 out of memory at 4 GB while summing up (now 8 GB); Go in k6 throttled by its CPU limit (now
   `GOMAXPROCS=2`).
 
+## M8 verification (2026-11-27)
+
+- Check, `loadtest/chaos.sh` on a fresh stack (3 sale-api, 2 waiting-room, 2 order-service), 10,000 users at the
+  design stock with slow admission (`SALE_STOCK=10000`, `ADMIT_PER_SEC=50`; decided by the user), on the final code:
+  exit 0. The stock invariant held after every action, read atomically while users kept buying: 8,393 + 26 + 1,581,
+  5,030 + 36 + 4,934, and 2,438 + 27 + 7,535, each = 10,000; no user saw a negative stock. Every post-run check
+  passed, the DLQ empty and Redis and Postgres in agreement; 8,680 units sold; no container restarted. The dashboard
+  showed each event: a mark per action (a failed mark fails the run); gateway 503s through the redis restart;
+  sale-api's replicas 3 → 2 → 3; the consumer backlog rising through the postgres pause (to 10,797 in an earlier run)
+  and draining. Details: `docs/CHAOS.md`.
+- Decided by the user: Grafana on 127.0.0.1 only, with an anonymous viewer; the gateway measured from its own log
+  through a syslog exporter; trace ids in logs with no tracing server; Prometheus rules with no Alertmanager, each
+  unit-tested with promtool; the chaos load; Trivy in place of dependency-check; the per-replica cap on the gateway;
+  the chaos run reports the measured order without judging it. ADR 0008.
+- Metrics (SPEC.md, M8): queue depth (`waiting_room_queue_waiting`), the admitted cursor and its rate, reserve
+  outcomes (`sale_api_reserves_total{outcome}`), stock (`sale_api_stock`), consumer backlog
+  (`order_service_consumer_backlog`, from the broker), DLQ count. 21 alert rules, each naming its `docs/RUNBOOK.md`
+  section and each with a promtool test (`scripts/check-alerts.sh`, which also checks the runbook links). A trace id
+  travels from a request through sale-api to order-service and in Kafka headers (shown on the stack: one reserve and
+  pay, the same trace id on `reservation.created` and `order.paid`).
+- The M7 load test on the M8 stack (`loadtest/run.sh`): exit 0, N5 held at the gateway (p99 0 ms for `GET /sale`, 40
+  ms status, 221 ms reserve, with 2 order-service), no unexpected answer in 794,383 requests, the DLQ empty.
+- `./mvnw verify` green: 40 tests in `common`, 52 in `waiting-room`, 65 in `sale-api`, 89 in `order-service`. Each new
+  test was seen failing first: the reserve-outcome and queue gauges against their pre-change code, the traceparent on
+  order-service calls (without the injection) and on events (with Kafka observation off), the backlog with the
+  earliest-offset rule broken, the Compose test with Grafana on every interface, an alert rule with its threshold
+  raised, the runbook-link check with an anchor renamed, the record check with a row deleted, both
+  cluster-id warm-up tests with the warm-up's branch removed, and the DLQ check with a message put in the DLQ.
+  `scripts/check-gateway.sh` passes all 15 checks, now allowing Grafana's port.
+- Found on the way, all fixed, in the order the runs showed them:
+  - `docker compose run k6` (and `up` of a single service) recreates its dependencies unscaled after the Compose file
+    changed; k6 now runs with `--no-deps`.
+  - The journey started a new user on every failed join, a join storm; it now retries as the same user after 1 to 3 s.
+  - The Kafka client's lag metric reads 0 while the consumer is stuck; order-service now reads the backlog from the
+    broker.
+  - The record check failed on a reservation the reconciler had correctly recorded after its event was lost; it now
+    checks that every created event has a row.
+  - The order check counted second reservations; it uses each user's first.
+  - waiting-room crash-looped after the redis restart, out of memory five times per replica: the gateway now caps each
+    replica at `GATEWAY_MAX_CONNS` (256). The JVMs' heap share went from 75% to 60% on the way; that alone didn't stop
+    it.
+  - Traced Kafka sends fetched the cluster id on the first send of a sale, under a lock: the event delivery's warm-up
+    fetches it before traffic.
+  - Grafana downloaded and installed unpinned plugins about a minute after each fresh start, which took most of a core
+    during the sell-out and pushed reserve's p99 to 379 to 447 ms. Plugin downloads are off.
+- Correction: the M6 and M7 Checks and runs had 1 order-service; SPEC.md scales it to 2, as M4 and M5 ran. The scale
+  command (CLAUDE.md, the load-test scripts) had dropped it. The final M8 runs above have 2, and the M7 load test
+  passes with 2 (`loadtest/RESULTS.md`, On the M8 stack).
+- Correction: M4 to M7 recorded 68 tests in `sale-api`; there were 61. The count summed every report in `target/`,
+  where earlier builds had left reports of renamed test classes (counted from clean builds of 1efec56 and fa0bfe1).
+  Corrected above in this commit.
+
+## Security audit, end of M8 (2026-11-27)
+
+- Scope: every class in `docs/SECURITY.md`, the whole repo, at the M8 commit on branch `m8-observability` (on main
+  `fa0bfe1`). Design pass: M8 adds what watches the stack. Prometheus, the exporter and Grafana sit on the Compose
+  network; Grafana is the one new published port, on 127.0.0.1, its dashboard readable without a login. Each service's
+  `/actuator/prometheus` is served on the Compose network only, and the gateway routes no `/actuator`. Trace ids
+  travel in `traceparent` headers between the services and in Kafka records. The invariants in `CLAUDE.md` held
+  through the chaos run (`docs/CHAOS.md`).
+- Scans:
+  - gitleaks 8.24.3 over the whole history: no leaks (the M6 ignore list stands).
+  - Trivy 0.76.2 (`aquasec/trivy:0.76.2`) over every image the stack runs, HIGH and CRITICAL, in place of OWASP
+    dependency-check (it needs an NVD API key from version 13; the user's decision). Our three images: 3 HIGH each at
+    first, in the Kafka client's lz4-java and snappy-java, fixed by pinning both in the parent pom; none since. The
+    gateway: nginx 1.27.5 had 3 critical and 65 high in OS packages; it moved to nginx 1.30.6, the stable line (the
+    user's decision), which has 5 critical and 21 high still waiting on Alpine rebuilds. The others are on their
+    newest tags: Postgres 16.16 (2 critical, 99 high), Redis 7.4.12 (1, 38), Grafana 13.2.7 (0, 14), Prometheus
+    v3.16.0 (0, 2), k6 2.4.0 (0, 3), Kafka 3.9.2 (7, 69), and the log exporter v1.11.0, built with an old Go (4, 40).
+    The user accepted these until upstream rebuilds (G1), rescanned each audit.
+- 1 Authentication: checked, nothing new (the M6 findings F2 and F8 stand). Grafana's admin login has a lab default
+  (G3).
+- 2 Access control: checked. The gateway still routes no `/actuator`, `/internal` or `/webhooks`; the metrics
+  endpoints are reachable on the Compose network without a login (folded into F3). Grafana's anonymous role is Viewer:
+  it can read the dashboard and query Prometheus, nothing else (the user's decision).
+- 3 Resource exhaustion: one finding fixed (G2). Otherwise: the access log copy goes over UDP, so a slow or dead
+  exporter never blocks nginx; metric labels come from a fixed route map, so a client can't add series; Prometheus
+  keeps 7 days.
+- 4 SQL injection: checked, nothing found (the only new statement, the backlog's, reads offsets through Kafka's admin
+  client; no SQL changed).
+- 5 Integrity: checked, nothing new (F3 stands). A client's own `traceparent` was continued, so anyone could choose
+  the trace ids in our logs (G4, fixed).
+- 6 Secrets and failing safe: one finding, accepted (G3). Logs now carry trace ids, never tokens; a gauge that can't
+  read its source reads NaN, never a stale or zero value.
+- 7 Hardening: checked. Prometheus runs as nobody, Grafana as uid 472, the exporter as 65534 (its image would run as
+  root), all with memory limits; Grafana publishes on 127.0.0.1 only (`ComposeFileTest`).
+- 8 Supply chain: one finding fixed (G5), one accepted (G1); F10 (tags, not digests) stands. Every new image is pinned
+  by version; the exporter's by an architecture tag (amd64), since its release is per architecture.
+- 9 Cryptography: checked, nothing new (trace ids are not secrets; nothing decides on them).
+- 10 Logging and alerting: F9 of the M6 audit fixed. Bursts of 401 and 429 and any DLQ message alert
+  (`UnauthorizedBurst`, `RateLimitedBurst`, `DeadLettered`), and a trace id travels across the services and in Kafka
+  headers. Every alert names its runbook section, and each has a promtool test.
+- Findings, by who can trigger them, then cost:
+  - G2 (anyone, availability; class 3), fixed: with nothing bounding a replica's requests in flight, a backlog of
+    retrying users drove each restarted waiting-room out of memory, five times per replica in the chaos run. The
+    gateway now caps each replica at `GATEWAY_MAX_CONNS` (the user's decision); the chaos run since had no restart.
+  - G4 (anyone, log integrity; class 5), fixed: the gateway continued a client's `traceparent`, so a client chose the
+    trace ids its requests were logged under. It now drops the header; each request starts its own trace at the first
+    service.
+  - G3 (anyone who reads the repo and reaches localhost, the dashboard's settings; class 6), accepted by the user for
+    the lab (2026-11-27): Grafana's admin password has a lab default in `docker-compose.yml`
+    (`GRAFANA_ADMIN_PASSWORD`), like F4.
+  - G5 (whoever controls a plugin on grafana.com, code in the Grafana container; class 8), fixed: Grafana 13
+    downloaded and auto-updated unpinned plugins at every fresh start. Plugin preinstall and auto-update are off; the
+    bundled Prometheus source is used.
+  - G1 (whoever can reach a vulnerable package; class 8), accepted by the user (2026-11-27): the high and critical
+    findings in third-party images already on their newest tags, listed under Scans. Most are in OS packages the
+    services don't call; the exporter's old Go is reachable only from the Compose network.
+  - The M6 findings: F9 fixed (above). F2, F4, F6 and F8 stay accepted for the lab; F3 and F10 stay open, by the
+    user's decision.
+
+## Acceptance (2026-11-27)
+
+- Acceptance criteria (SPEC.md, Testing): each met, by the run that shows it.
+  - Paid never past `SALE_STOCK`, and stock + holds + paid = `SALE_STOCK` at every check: the post-run checks of every
+    M7 and M8 run, and the atomic check after each chaos action.
+  - No user with more than one reservation or order: one active reservation and one order per user in every post-run
+    check.
+  - Admission order: exact (every reserving user admitted, positions gap-free); reservation order within the delay of
+    polling, 3 s of admissions, not the admission step size (CLAUDE.md, Rulings; ADR 0007).
+  - 99% stopped before the stock gate at 10,000 users: 99.84% to 99.94% never reached sale-api
+    (`loadtest/RESULTS.md`).
+  - p99 at the default load, judged at the gateway (CLAUDE.md, Rulings): `GET /sale` under 1 ms, reserve 44 to 290 ms
+    across the runs, on the lab machine in `loadtest/RESULTS.md`.
+  - Restarting redis, killing a sale-api replica and pausing postgres for 30 s never broke the invariants:
+    `docs/CHAOS.md`.
+  - Postgres matches Redis after the reconciler runs, and the DLQ is empty in a normal run: `scripts/check-record.sh
+    --events` after every run, and the DLQ check (added in M8) empty in the final load test (`loadtest/run.sh`).
+
 ## Open items
 
-- Security audit (end of M6): F3, F9 and F10 are open, F2, F4, F6 and F8 accepted for the lab (see the audit above);
-  dependency-check runs in the M8 audit.
+- Security audits: F3 and F10 are open, and F2, F4, F6, F8, G1 and G3 accepted for the lab (see the audits above).
+  Trivy rescans every image at each audit; the log exporter is to be rebuilt with a current Go or replaced before
+  production (G1).
 - Once, at the start of an M7 run, 19 of the warm-up's 300 simultaneous joins got 503: the gateway timed out (2 s)
   connecting to a waiting-room replica. Not seen in the three full runs after it, or in ten bursts of 300 joins on a
-  freshly restarted gateway, with Tomcat's accept queue at 100 or 1,024 alike. Watch for it with M8's metrics.
+  freshly restarted gateway, with Tomcat's accept queue at 100 or 1,024 alike. Not seen in the M8 runs either, where
+  the gateway now also caps each replica's requests in flight.
 - Reserve's p99 at the gateway ranged from 44 ms to 290 ms across six warm M7 runs, against N5's 300 ms: a sell-out
-  bunched into one second meets a stock gate the warm-up can't warm. Look at where the time goes with M8's metrics.
+  bunched into one second meets a stock gate the warm-up can't warm. On the M8 stack it was 109 to 115 ms once Grafana
+  stopped downloading plugins mid-run (`loadtest/RESULTS.md`).
+- A reserve that meets a Redis error reaches Spring's default 500 handler: it fails closed, but answers 500 with
+  Spring's error body, not 503 `{"error":"unavailable"}` (docs/CHAOS.md, Open).
 - ArchUnit layer test: in all three services (since M2, M3, M4).
 - Service health: `waiting-room` and `sale-api` cover Redis (M2, M3); `order-service` covers Redis and Postgres
   (M4, M5). Kafka has no Spring Boot health indicator, and sale-api stays healthy without Kafka on purpose (events
   wait in `sale:retry`). With Postgres down, order-service reports DOWN while payments keep working.
-- Metrics registered in Micrometer but not yet served over HTTP: `waiting_room.admitter.last_completed` (M2);
-  `sale_api.retry_republisher.last_completed` and `sale_api.view.stale` (M3); in every producer `events.retried`,
-  `.dropped`, `.lost` and `.warmup_failed` (named `sale_api.events.*` in M3, shared since M4);
-  `sale_api.pay.unavailable`, `order_service.sweeper.last_completed`,
-  `order_service.retry_republisher.last_completed`, `order_service.payments.refunded` and
-  `order_service.payments.stale` (M4); `order_service.events.duplicate`, `.stale`, `.dead_lettered`,
-  `order_service.reconciler.repaired`, `.repair_failed`, `.released`, `.drift`, `.last_completed` and
-  `order_service.invariant.drift` (M5); refunds from payments and the reconciler both count in
-  `order_service.payments.refunded`. Actuator exposes only `health` until the Prometheus endpoint and the alerts
-  arrive in M8.
+- Every metric is served at `/actuator/prometheus` since M8 and scraped by Prometheus; the periodic jobs'
+  last-completed gauges have alerts, and each alert its runbook section.
 - Events lost with no retry left (`shortcut:` in `EventDelivery`, counted as `events.lost` where the
   process lives to count it): one popped from `sale:retry` by an instance that crashes before sending it; one whose
   publish fails while Redis is down too; one whose instance dies within the 100 ms it waits for the broker's ack. The

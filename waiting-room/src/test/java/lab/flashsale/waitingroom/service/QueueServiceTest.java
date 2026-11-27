@@ -12,6 +12,7 @@ import lab.flashsale.common.token.Token;
 import lab.flashsale.common.token.TokenSigner;
 import lab.flashsale.common.token.TokenType;
 import lab.flashsale.waitingroom.adapter.RedisQueueStore;
+import lab.flashsale.waitingroom.domain.QueueLevels;
 import lab.flashsale.waitingroom.support.MutableClock;
 import lab.flashsale.waitingroom.support.TestRedis;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,6 +36,17 @@ class QueueServiceTest {
   @BeforeEach
   void emptyRedis() {
     TestRedis.flush(redis);
+  }
+
+  @Test
+  void theLevelsShowTheLastPositionTheCursorAndHowManyWait() {
+    joinAsLastOf(1_000);
+    queue.admitStep();
+
+    QueueLevels levels = queue.levels();
+
+    assertThat(levels).isEqualTo(new QueueLevels(1_000, 300));
+    assertThat(levels.waiting()).isEqualTo(700);
   }
 
   @Test

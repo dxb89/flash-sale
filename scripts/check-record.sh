@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # M5 Check: after a reserve and pay run, Postgres must match Redis exactly (SPEC.md, M5).
 # Compares reservation id sets on the running Compose stack: paid reservations with sale:paid:*, reserved rows with
-# sale:holds, orders with paid reservations, and (with --events) every reservation.created on the topic with a row.
+# sale:holds, orders with paid reservations, and (with --events) that every reservation.created on the topic has a
+# row. A row may have no created event: the reconciler records a reservation whose event was lost (a replica killed
+# before the broker confirmed it); those are counted, not failed.
 # Also checks stock + active holds + paid = SALE_STOCK. Run from the repo root once the consumer has caught up.
 # Exit status: 0 when everything matches, 1 otherwise.
 set -euo pipefail
@@ -44,7 +46,8 @@ if [ "${1:-}" = "--events" ]; then
     | sed -n 's/.*"type":"reservation.created","userId":"[^"]*","reservationId":"\([^"]*\)".*/\1/p' | sort -u \
     > "$work/created"
   psql_ids "SELECT id FROM reservation" > "$work/pg-all"
-  check "every created reservation has one row:  " "$(same "$work/created" "$work/pg-all")"
+  check "every created reservation has one row:  " "$(comm -23 "$work/created" "$work/pg-all" | grep -c . || true)"
+  echo "rows the reconciler recorded without an event: $(comm -13 "$work/created" "$work/pg-all" | grep -c . || true)"
 fi
 
 exit "$failed"

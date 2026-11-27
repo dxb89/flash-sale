@@ -5,16 +5,20 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import lab.flashsale.common.RedisKeys;
 import lab.flashsale.common.event.EventPayload;
 import lab.flashsale.common.event.SaleEvent;
 import lab.flashsale.common.support.TestKafka;
 import lab.flashsale.common.support.TestRedis;
+import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.testcontainers.kafka.KafkaContainer;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.kafka.core.KafkaAdmin;
+import org.testcontainers.kafka.KafkaContainer;
 
 class EventDeliveryTest {
 
@@ -111,6 +115,38 @@ class EventDeliveryTest {
     var kafkaDown = new EventDelivery(new KafkaEventSink(TestKafka.newTemplate(NO_BROKER, 300)), retryList, meters);
 
     kafkaDown.warmUp();
+
+    assertThat(meters.counter(EventDelivery.WARMUP_FAILED).count()).isEqualTo(1);
+  }
+
+  /** Traced sends: the warm-up fetches the cluster id the template tags spans with, before any send waits on it. */
+  @Test
+  void theWarmUpFetchesTheClusterIdForTracedSends() {
+    var template = TestKafka.newTemplate();
+    var fetches = new AtomicInteger();
+    template.setKafkaAdmin(new KafkaAdmin(Map.of(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG,
+        TestKafka.CONTAINER.getBootstrapServers())) {
+      @Override
+      public String clusterId() {
+        fetches.incrementAndGet();
+        return super.clusterId();
+      }
+    });
+
+    new EventDelivery(new KafkaEventSink(template), retryList, meters).warmUp();
+
+    assertThat(fetches).hasValue(1);
+    assertThat(meters.counter(EventDelivery.WARMUP_FAILED).count()).isZero();
+  }
+
+  @Test
+  void aClusterIdThatCannotBeFetchedCountsAsAFailedWarmUp() {
+    var template = TestKafka.newTemplate();
+    var unreachable = new KafkaAdmin(Map.of(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, NO_BROKER));
+    unreachable.setOperationTimeout(1);
+    template.setKafkaAdmin(unreachable);
+
+    new EventDelivery(new KafkaEventSink(template), retryList, meters).warmUp();
 
     assertThat(meters.counter(EventDelivery.WARMUP_FAILED).count()).isEqualTo(1);
   }

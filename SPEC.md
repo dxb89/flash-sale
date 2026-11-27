@@ -45,8 +45,9 @@ Users pass the gateway, wait in the queue, reserve in Redis, and the result flow
 ```mermaid
 flowchart LR
   user(["Browser or k6"])
+  operator(["Operator's browser"])
 
-  subgraph compose["Compose network (only the gateway publishes a port)"]
+  subgraph compose["Compose network (only the gateway publishes a port, and Grafana on localhost)"]
     gw["Nginx gateway :8080<br/>static page, 1 s cache on GET /sale,<br/>limit_req, auth_request"]
     wr["waiting-room x2<br/>join, status, admitter"]
     sa["sale-api x3<br/>view, reserve, pay entry"]
@@ -54,6 +55,9 @@ flowchart LR
     redis[("Redis<br/>stock gate and queue state<br/>appendfsync always")]
     kafka[["Kafka<br/>flash-sale.orders, 12 partitions<br/>+ flash-sale.orders.dlq"]]
     pg[("Postgres 16<br/>reservation, orders,<br/>processed_events")]
+    gm["gateway-metrics<br/>access log as metrics"]
+    prom["Prometheus<br/>scrapes every 5 s,<br/>alert rules"]
+    graf["Grafana :3000<br/>dashboard, 127.0.0.1 only"]
   end
 
   user -->|HTTP| gw
@@ -68,9 +72,16 @@ flowchart LR
   os -->|"order.paid, reservation.released"| kafka
   kafka -->|"group order-writers"| os
   os -->|"Flyway, idempotent writes"| pg
+  gw -.->|"access log, syslog"| gm
+  prom -.->|"/actuator/prometheus"| wr
+  prom -.->|"/actuator/prometheus"| sa
+  prom -.->|"/actuator/prometheus"| os
+  prom -.->|"/metrics"| gm
+  graf -->|PromQL| prom
+  operator -->|HTTP| graf
 ```
 
-Only the gateway is exposed. The Order service also reads and writes Redis holds for payment, expiry and reconciliation.
+Only the gateway is exposed, and Grafana's dashboard on localhost. The Order service also reads and writes Redis holds for payment, expiry and reconciliation.
 
 Request flows:
 
@@ -238,21 +249,22 @@ One `docker-compose.yml` runs the whole stack. Each Java service has a multi-sta
 
 | Service | Image or build | Port | Depends on | Notes |
 | --- | --- | --- | --- | --- |
-| `gateway` | `nginxinc/nginx-unprivileged:1.27.5-alpine` (nginx 1.27, non-root) | 8080 (`GATEWAY_PORT`, on `GATEWAY_BIND`, 127.0.0.1 by default) | waiting-room, sale-api | Static page, 1 s cache on `/sale` (nginx counts whole seconds: up to 2 s), `limit_req` per IP (`GATEWAY_RATE_QUEUE`, `GATEWAY_RATE_RESERVE`, `GATEWAY_RATE_SALE`, bursts `GATEWAY_BURST_*`; 429 `rate_limited`), `auth_request` to `waiting-room /internal/verify` for `/sale/reserve` and `/sale/pay`; `/internal/*` and `/webhooks/*` not routed |
+| `gateway` | `nginxinc/nginx-unprivileged:1.30.6-alpine` (nginx 1.30 stable, non-root) | 8080 (`GATEWAY_PORT`, on `GATEWAY_BIND`, 127.0.0.1 by default) | waiting-room, sale-api | Static page, 1 s cache on `/sale` (nginx counts whole seconds: up to 2 s), `limit_req` per IP (`GATEWAY_RATE_QUEUE`, `GATEWAY_RATE_RESERVE`, `GATEWAY_RATE_SALE`, bursts `GATEWAY_BURST_*`; 429 `rate_limited`), at most `GATEWAY_MAX_CONNS` requests in flight per replica (503 `unavailable` past it), `auth_request` to `waiting-room /internal/verify` for `/sale/reserve` and `/sale/pay`; `/internal/*` and `/webhooks/*` not routed |
 | `waiting-room` | build `./waiting-room` | 8081 | redis | Scale to 2 replicas; `ADMIT_PER_SEC=300` |
 | `sale-api` | build `./sale-api` | 8082 | redis, kafka | Scale to 3 replicas |
 | `order-service` | build `./order-service` | 8083 | postgres, redis, kafka | 2 replicas; runs consumer, sweeper, reconciler, mock payment |
 | `redis` | `redis:7` | 6379 | none | `appendonly yes`, `appendfsync always`; stock gate and queue state |
 | `postgres` | `postgres:16` | 5432 | none | Volume for data; Flyway runs from order-service |
 | `kafka` | `apache/kafka` | 9092 | none | Single node in KRaft mode, topic auto-create off; create topics in an init container |
-| `prometheus` and `grafana` | official images | 9090, 3000 | services | Added in the observability milestone |
+| `prometheus` and `grafana` | `prom/prometheus:v3.16.0`, `grafana/grafana:13.2.7` | 9090 internal; Grafana 3000 published on 127.0.0.1 (`GRAFANA_PORT`) | services | Added in the observability milestone: Prometheus scrapes every replica and evaluates the alert rules (no Alertmanager); Grafana shows the provisioned dashboard to an anonymous viewer |
+| `gateway-metrics` | `ghcr.io/martin-helmich/prometheus-nginxlog-exporter/exporter:v1.11.0-amd64` | 4040 internal | gateway (syslog) | The gateway's access log as metrics: requests by route name, status and cache status, and nginx's request time |
 
 Conventions:
 
-- All config comes from environment variables with defaults in `application.yml`. Key variables: `WR_SECRET`, `ADMIT_PER_SEC`, `ACCESS_TTL_S`, `HOLD_TTL_S`, `SALE_STOCK`, `SALE_START_AT`, `SALE_ITEM`, `SALE_PRICE`, `ORDER_SERVICE_URL`, the gateway's `GATEWAY_PORT`, `GATEWAY_BIND`, `GATEWAY_RATE_*` and `GATEWAY_BURST_*`, and the mock provider's `PAYMENT_DELAY_MS`, `PAYMENT_FAILURE_RATE`, `PAYMENT_PENDING_RATE`, `PAYMENT_WEBHOOK_DELAY_MS`, `PAYMENT_WEBHOOK_SECRET`.
+- All config comes from environment variables with defaults in `application.yml`. Key variables: `WR_SECRET`, `ADMIT_PER_SEC`, `ACCESS_TTL_S`, `HOLD_TTL_S`, `SALE_STOCK`, `SALE_START_AT`, `SALE_ITEM`, `SALE_PRICE`, `ORDER_SERVICE_URL`, the gateway's `GATEWAY_PORT`, `GATEWAY_BIND`, `GATEWAY_RATE_*`, `GATEWAY_BURST_*` and `GATEWAY_MAX_CONNS`, Grafana's `GRAFANA_PORT` and `GRAFANA_ADMIN_PASSWORD`, and the mock provider's `PAYMENT_DELAY_MS`, `PAYMENT_FAILURE_RATE`, `PAYMENT_PENDING_RATE`, `PAYMENT_WEBHOOK_DELAY_MS`, `PAYMENT_WEBHOOK_SECRET`.
 - Every service has a healthcheck (Spring Actuator `/actuator/health`) and `depends_on` uses `condition: service_healthy`.
-- Scaling by `docker compose up --scale sale-api=3` must work, so services must not bind fixed host ports (only the gateway publishes 8080).
-- Set memory limits (for example 512 MB per Java service) so lab behavior stays honest. Set `-XX:MaxRAMPercentage=75`.
+- Scaling by `docker compose up --scale sale-api=3` must work, so services must not bind fixed host ports (only the gateway publishes 8080, and Grafana its dashboard on 127.0.0.1).
+- Set memory limits (for example 512 MB per Java service) so lab behavior stays honest. Set `-XX:MaxRAMPercentage=60`: at 75%, waiting-room ran out of memory under the chaos run (docs/CHAOS.md).
 
 ## Milestones with ready-to-paste prompts
 

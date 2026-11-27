@@ -1,0 +1,23 @@
+# The gateway's access log as Prometheus metrics (M8): nginx sends each request over syslog in its "metrics" format
+# (gateway/default.conf.template), and this turns it into
+#   gateway_http_response_count_total{method, status, route, cache}
+#   gateway_http_response_time_seconds_hist{method, status, route, cache}: the request time, nginx's own ($request_time)
+listen:
+  port: 4040
+  address: 0.0.0.0
+consul:
+  enable: false
+namespaces:
+  - name: gateway
+    format: "$request_method $route $status $request_time $upstream_cache_status"
+    source:
+      syslog:
+        listen_address: "udp://0.0.0.0:5531"
+        format: rfc3164
+        tags: ["nginx"]
+    relabel_configs:
+      - target_label: route
+        from: route
+      - target_label: cache
+        from: upstream_cache_status
+    histogram_buckets: [0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.2, 0.3, 0.5, 1, 2.5, 5, 10]
