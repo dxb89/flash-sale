@@ -11,6 +11,8 @@ Java 21, Spring Boot 4.2, Redis, Kafka (KRaft) and Postgres on Docker Compose. `
 
 ## Run
 
+Step by step, from a fresh machine to the load test: `docs/SETUP.md`.
+
 ```bash
 ./mvnw verify                      # build and run the tests
 docker compose up --build -d       # the full stack; wait until `docker compose ps` shows every service healthy
@@ -134,8 +136,9 @@ answers `sold_out` itself for 1 s without running the stock gate (a retry of a w
 
 On startup each instance sets `sale:stock` to `SALE_STOCK` only if it is unset, so a restart mid-sale keeps the stock;
 it logs a warning when it keeps one. Redis keeps its data in a volume, so `docker compose up --build` after a run still
-has that run's stock. To start a new sale, flush Redis (`docker compose exec redis redis-cli FLUSHALL`) and restart
-`sale-api`, or start from empty volumes with `docker compose down -v`.
+has that run's stock. To start a new sale, start from empty volumes with `docker compose down -v`. Flushing Redis
+alone isn't enough: Postgres's backstop counts the last sale's paid orders against the new stock, and rejects the new
+sale's payments.
 
 ## Order service API
 

@@ -170,7 +170,7 @@
 ## M6 verification (2026-11-27)
 
 - Check, on a fresh `docker compose up --build` from empty volumes with `--scale sale-api=3 --scale waiting-room=2`
-  (`GATEWAY_PORT=8088`: Gitea holds 8080 on this machine), after the code review's fixes: `scripts/check-gateway.sh`
+  (`GATEWAY_PORT=8088`: 8080 was taken on this machine), after the code review's fixes: `scripts/check-gateway.sh`
   passed all 15 checks. An unauthenticated reserve gets 401 `{"error":"invalid_token"}` at the gateway, and pay, a
   forged token and a queue token get 401 too; an admitted user joined, was admitted, reserved and paid through the
   gateway. Also: the sale page is served; `GET /sale` is fetched once then cached, and a query string does not bypass
