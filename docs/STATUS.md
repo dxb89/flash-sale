@@ -434,6 +434,8 @@
 - Reserve's p99 at the gateway ranged from 44 ms to 290 ms across six warm M7 runs, against N5's 300 ms: a sell-out
   bunched into one second meets a stock gate the warm-up can't warm. On the M8 stack it was 109 to 115 ms once Grafana
   stopped downloading plugins mid-run (`loadtest/RESULTS.md`).
+- Metric names live in the classes that register them (entry jobs, services, config), not in each service's `domain`
+  package as CLAUDE.md's layers ask; move them all, old and new, in a commit of their own (agreed in M8).
 - A reserve that meets a Redis error reaches Spring's default 500 handler: it fails closed, but answers 500 with
   Spring's error body, not 503 `{"error":"unavailable"}` (docs/CHAOS.md, Open).
 - ArchUnit layer test: in all three services (since M2, M3, M4).
