@@ -42,6 +42,23 @@ Non-functional:
 
 Users pass the gateway, wait in the queue, reserve in Redis, and the result flows through Kafka into Postgres.
 
+### At a glance
+
+```mermaid
+flowchart LR
+  users(["Users"]) --> edge["Gateway<br/>the only way in"]
+  edge --> queue["Waiting room<br/>who goes next"]
+  edge --> sale["Sale API and order service<br/>reserve and pay"]
+  queue --> redis[("Redis<br/>decides who wins")]
+  sale --> redis
+  sale --> kafka[["Kafka<br/>carries each result"]]
+  kafka --> pg[("Postgres<br/>keeps the record")]
+  watch["Prometheus and Grafana<br/>watch it all"] -.-> edge
+  watch -.-> sale
+```
+
+### In detail
+
 ```mermaid
 flowchart LR
   user(["Browser or k6"])
@@ -83,7 +100,7 @@ flowchart LR
 
 Only the gateway is exposed, and Grafana's dashboard on localhost. The Order service also reads and writes Redis holds for payment, expiry and reconciliation.
 
-Request flows:
+### Request flows
 
 1. **Join:** the browser loads the static sale page, calls `POST /queue/join`, then polls `GET /queue/status` with jitter until admitted and receives an access token.
 2. **Reserve:** `POST /sale/reserve` passes the gateway's token check. The Sale API runs the reserve Lua script, publishes `reservation.created`, and returns the hold with its expiry.
